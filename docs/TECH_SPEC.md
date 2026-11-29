@@ -312,24 +312,24 @@ erDiagram
 
 ### 6.2 Endpoints
 
-| Method & path                                          | Auth                                       | Description                                                                                |
-| ------------------------------------------------------ | ------------------------------------------ | ------------------------------------------------------------------------------------------ |
-| `POST /auth/signup`                                    | public                                     | `{email, password}` → `201 CurrentUser`. Sets the session and XSRF cookies                 |
-| `POST /auth/login`                                     | public                                     | `{email, password}` → `200 CurrentUser`. Sets the cookies                                  |
-| `POST /auth/logout`                                    | public                                     | `204`. Deletes the session, clears the cookies                                             |
-| `GET /auth/me`                                         | session                                    | `200 CurrentUser`, or `401`                                                                |
-| `GET /jira/connection`                                 | session                                    | `200 JiraConnectionStatus` (`connected: false` when none)                                  |
-| `PUT /jira/connection`                                 | session                                    | `{siteUrl, email, apiToken}` → verified with Jira → `200 JiraConnectionStatus`             |
-| `DELETE /jira/connection`                              | session                                    | `204`                                                                                      |
-| `GET /jira/projects?query=`                            | session                                    | `200 JiraProject[]`: projects the user can create issues in (max 50)                       |
-| `GET /jira/projects/:key`                              | session                                    | `200 JiraProject`. Validates a typed project key (R5)                                      |
-| `POST /findings`                                       | session **or** API key (`findings:create`) | Creates a finding ticket. Optional `Idempotency-Key` header                                |
-| `GET /findings?projectKey=&pageToken=&order=desc\|asc` | session                                    | `200 FindingTicketPage`: app findings in the project, 10 per page                          |
-| `GET /service-accounts`                                | session                                    | `200 ServiceAccount[]` (active accounts, including revoked keys for history)               |
-| `POST /service-accounts`                               | session                                    | `{name, expiresInDays?}` → `201 CreatedApiKey` (account + first key, plaintext shown once) |
-| `DELETE /service-accounts/:id`                         | session                                    | `204`. Revokes the account and all its keys                                                |
-| `POST /service-accounts/:id/keys`                      | session                                    | `{expiresInDays?}` → `201 CreatedApiKey`                                                   |
-| `DELETE /service-accounts/:id/keys/:keyId`             | session                                    | `204`. Revokes one key                                                                     |
+| Method & path                                          | Auth                                       | Description                                                                                                                                                                                                |
+| ------------------------------------------------------ | ------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `POST /auth/signup`                                    | public                                     | `{email, password}` → `201 CurrentUser`. Sets the session and XSRF cookies                                                                                                                                 |
+| `POST /auth/login`                                     | public                                     | `{email, password}` → `200 CurrentUser`. Sets the cookies                                                                                                                                                  |
+| `POST /auth/logout`                                    | public                                     | `204`. Deletes the session, clears the cookies                                                                                                                                                             |
+| `GET /auth/me`                                         | session                                    | `200 CurrentUser`, or `401`                                                                                                                                                                                |
+| `GET /jira/connection`                                 | session                                    | `200 JiraConnectionStatus` (`connected: false` when none)                                                                                                                                                  |
+| `PUT /jira/connection`                                 | session                                    | `{siteUrl, email, apiToken}` → verified with Jira → `200 JiraConnectionStatus`                                                                                                                             |
+| `DELETE /jira/connection`                              | session                                    | `204`                                                                                                                                                                                                      |
+| `GET /jira/projects?query=`                            | session                                    | `200 JiraProject[]`: projects the user can create issues in (max 50)                                                                                                                                       |
+| `GET /jira/projects/:key`                              | session                                    | `200 JiraProject`. Validates a typed project key (R5): upper-cased first (Jira keys are case-insensitive), and it must be a project the user can create issues in (R5b), else `404 jira-project-not-found` |
+| `POST /findings`                                       | session **or** API key (`findings:create`) | Creates a finding ticket. Optional `Idempotency-Key` header                                                                                                                                                |
+| `GET /findings?projectKey=&pageToken=&order=desc\|asc` | session                                    | `200 FindingTicketPage`: app findings in the project, 10 per page                                                                                                                                          |
+| `GET /service-accounts`                                | session                                    | `200 ServiceAccount[]` (active accounts, including revoked keys for history)                                                                                                                               |
+| `POST /service-accounts`                               | session                                    | `{name, expiresInDays?}` → `201 CreatedApiKey` (account + first key, plaintext shown once)                                                                                                                 |
+| `DELETE /service-accounts/:id`                         | session                                    | `204`. Revokes the account and all its keys                                                                                                                                                                |
+| `POST /service-accounts/:id/keys`                      | session                                    | `{expiresInDays?}` → `201 CreatedApiKey`                                                                                                                                                                   |
+| `DELETE /service-accounts/:id/keys/:keyId`             | session                                    | `204`. Revokes one key                                                                                                                                                                                     |
 
 ### 6.3 `POST /findings` request
 
@@ -413,24 +413,25 @@ interface JiraCredentialProvider {
 
 - fetch with a 10 s timeout;
 - `redirect: 'error'`, so we never follow a redirect off the validated host;
-- every non-2xx answer becomes a `JiraError(status, body, retryAfter)`.
+- every failure becomes a `JiraError` with a `kind`: `http` (with status, body and `Retry-After`), `network`, `timeout` (also while reading the body), or `invalid-response` (a 2xx whose body isn't JSON, e.g. a maintenance or proxy page). The underlying error is kept as `cause` and logged for 5xx answers, without headers or response bodies.
 
-**Site URL validation:**
+**Site URL input (S2a):** lenient on input, strict on what's stored.
 
-- Trim it, lowercase it and strip any trailing slash.
-- It must then match `^https://[a-z0-9][a-z0-9-]{0,61}\.atlassian\.net$`. Anything else is rejected before any request is made.
+- Accepted: `acme`, `acme.atlassian.net`, or `https://acme.atlassian.net` with or without a trailing slash or path. All of them are stored as `https://acme.atlassian.net`.
+- Rejected with `400` before any request is made: `http://`, another domain or a look-alike (`acme.atlassian.net.evil.com`), IP addresses, ports, credentials in the URL, other schemes.
+- The stored value must match `^https://[a-z0-9][a-z0-9-]{0,61}\.atlassian\.net$`, so the server only ever calls Jira Cloud hosts (no SSRF).
 
 ### 7.2 Jira endpoints used (J1)
 
-| Purpose                | Endpoint                                                                         |
-| ---------------------- | -------------------------------------------------------------------------------- |
-| Verify credentials     | `GET /rest/api/3/myself`                                                         |
-| Project picker         | `GET /rest/api/3/project/search?action=create&query=&orderBy=name&maxResults=50` |
-| Validate a typed key   | `GET /rest/api/3/project/{key}`                                                  |
-| Pick the issue type    | `GET /rest/api/3/issue/createmeta/{key}/issuetypes`                              |
-| Create the issue       | `POST /rest/api/3/issue`                                                         |
-| Recent findings        | `POST /rest/api/3/search/jql` (enhanced search, token paging)                    |
-| Total count (deferred) | `POST /rest/api/3/search/approximate-count`                                      |
+| Purpose                | Endpoint                                                                                            |
+| ---------------------- | --------------------------------------------------------------------------------------------------- |
+| Verify credentials     | `GET /rest/api/3/myself`                                                                            |
+| Project picker         | `GET /rest/api/3/project/search?action=create&query=&orderBy=name&maxResults=50`                    |
+| Validate a typed key   | `GET /rest/api/3/project/search?keys={KEY}&action=create` (R5b: must be creatable, like the picker) |
+| Pick the issue type    | `GET /rest/api/3/issue/createmeta/{key}/issuetypes`                                                 |
+| Create the issue       | `POST /rest/api/3/issue`                                                                            |
+| Recent findings        | `POST /rest/api/3/search/jql` (enhanced search, token paging)                                       |
+| Total count (deferred) | `POST /rest/api/3/search/approximate-count`                                                         |
 
 ### 7.3 The issue we create (P1/P2, J2)
 
@@ -471,18 +472,27 @@ project = "<KEY>" AND labels = "identityhub" ORDER BY created DESC
 
 ### 7.5 Mapping Jira errors (A9, J3, J4)
 
-| Jira result                                   | Our response                                                                                                       |
-| --------------------------------------------- | ------------------------------------------------------------------------------------------------------------------ |
-| 401                                           | `424 jira-auth-failed`: "Jira rejected your saved API token. It may have been revoked or expired. Reconnect Jira." |
-| 403                                           | `403 jira-forbidden`: "Your Jira account doesn't have permission to do this in project X."                         |
-| 404 (project / createmeta)                    | `404 jira-project-not-found`                                                                                       |
-| 400 with `errors` naming fields we don't send | `422 jira-required-fields`, listing Jira's messages                                                                |
-| 400, other                                    | `400 jira-rejected`, with Jira's messages in `detail`                                                              |
-| 429                                           | `429 jira-rate-limited`, `Retry-After` forwarded                                                                   |
-| 5xx / network failure                         | `502 jira-unavailable`                                                                                             |
-| Timeout (10 s)                                | `504 jira-timeout`                                                                                                 |
+| Jira result                                   | Our response                                                                                                                                                                      |
+| --------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 401                                           | `424 jira-auth-failed`: "Jira rejected your saved API token. It may have been revoked or expired. Reconnect Jira."                                                                |
+| 403                                           | `403 jira-forbidden`: names the project when known, otherwise "Your Jira account isn't allowed to do this"                                                                        |
+| 404                                           | `404 jira-project-not-found` when a project key is known, otherwise `404 jira-not-found` ("Jira couldn't find what was requested")                                                |
+| Typed key with no creatable project (R5b)     | `404 jira-project-not-found`: "It doesn't exist, or your Jira account can't create issues in it."                                                                                 |
+| 400 with `errors` naming fields we don't send | `422 jira-required-fields`: our own title and detail; only the fields we didn't send, with Jira's messages, in `errors[]`                                                         |
+| 400, other                                    | `400 jira-rejected`: our own title and detail (A9d). Jira's messages go only into `errors[]`; messages without a field use the field `jira`. No `errors[]` if Jira gave no reason |
+| 429                                           | `429 jira-rate-limited`, `Retry-After` forwarded                                                                                                                                  |
+| 5xx / network failure / `invalid-response`    | `502 jira-unavailable`                                                                                                                                                            |
+| Timeout (10 s)                                | `504 jira-timeout`                                                                                                                                                                |
 
-While connecting (`PUT /jira/connection`), a 401 or 403 from `/myself` becomes `400 jira-credentials-invalid`: "Jira didn't accept this email and API token combination."
+While connecting (`PUT /jira/connection`), the answer from `/myself` means something else:
+
+- 401 or 403 → `400 jira-credentials-invalid`: "Jira didn't accept this email and API token".
+- 404 → `400 jira-site-not-found` on the `siteUrl` field. This is what `*.atlassian.net` answers for a site that doesn't exist.
+- Outages and timeouts → the general mapping above (502 / 504).
+
+**When a stored token stops working later (J3a):** the connection is kept and every Jira call answers `424 jira-auth-failed`; the UI then shows "Reconnect Jira". Limitations are listed in §13.
+
+**When the stored token can't be decrypted (J3b)**, e.g. because `ENCRYPTION_KEY` changed: a warning is logged (never the ciphertext or token), the connection is kept, and the answer is the same `424 jira-auth-failed`, with "Reconnect Jira in Settings" as the detail.
 
 ---
 
@@ -677,6 +687,13 @@ Manual end-to-end checks against a real Jira Cloud site are listed in the README
 - **One Jira site per user** (P12). **Jira Cloud only** (P10).
 - **Redaction is pattern-based** and can miss secrets in unusual formats (S5).
 - **Single-instance deployment** (SQLite, sessions in the DB). See §12 for scaling.
+- **A revoked or expired Jira token is only noticed when it's used** (J3a):
+  - `GET /jira/connection` never calls Jira, so it keeps saying "connected" until a Jira call fails. The settings page can't warn the user ahead of time.
+  - `lastVerifiedAt` is the time of the last successful _connect_, not of the last successful Jira call.
+  - Every request made with the broken token still makes one failing call to Jira; the failure isn't remembered.
+  - API keys of that user keep getting `424` until the user reconnects, and nobody is notified.
+
+  Production path: on a Jira 401, record `invalidatedAt` on the connection, show "Reconnect needed" in the status, skip Jira calls while it's set, and notify the owner of affected service accounts.
 
 ## 14. Bonus: NHI Blog Digest (deferred)
 

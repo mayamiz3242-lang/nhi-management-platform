@@ -95,7 +95,7 @@ Starts three processes:
 | `npm run build`                   | Production build of all packages            |
 | `npm run setup`                   | (Re)create `.env` if missing, migrate, seed |
 
-To start over with a clean local state, delete `apps/api/data/` (and `.env` for new secrets), then run `npm start`.
+To start over with a clean local state, delete `apps/api/data/` and `.env` **together**, then run `npm start`. If you delete or change only `.env`, the stored Jira tokens can no longer be decrypted, and each user has to reconnect Jira.
 
 ### Repository layout
 
@@ -170,6 +170,7 @@ _This section is finalized at submission._ Planned scope cuts so far:
 - OAuth 2.0 (3LO) Jira connection: designed for, not built.
 - Total count in pagination: design in [TECH_SPEC §6.5](docs/TECH_SPEC.md#65-get-findings).
 - Sorting by severity or status; organizations and roles; several Jira sites; projects that require custom fields.
+- Proactive detection of a revoked Jira token: it's noticed when a Jira call fails (clear "Reconnect Jira" message), not on the settings page ahead of time. See [TECH_SPEC §13](docs/TECH_SPEC.md#13-known-limitations).
 - Bonus "NHI Blog Digest": only if time allows.
 - How the design scales: see [TECH_SPEC §12](docs/TECH_SPEC.md#12-scaling-and-evolution).
 

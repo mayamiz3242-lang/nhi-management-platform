@@ -210,3 +210,115 @@ describe('HTTP API (rate limiting)', () => {
     expect(limited.body.type).toBe('rate-limited');
   });
 });
+
+describe('HTTP API (Jira connection)', () => {
+  let t: TestApp;
+  const connectBody = {
+    siteUrl: 'acme.atlassian.net',
+    email: 'alice@example.com',
+    apiToken: 'atlassian-token-123',
+  };
+
+  beforeAll(async () => {
+    t = await bootApp();
+  });
+
+  afterAll(async () => {
+    await t.close();
+  });
+
+  afterEach(() => vi.unstubAllGlobals());
+
+  /** Signs up a fresh user on the agent and returns the CSRF token Angular would send back. */
+  async function signUp(agent: ReturnType<typeof request.agent>, email: string): Promise<string> {
+    const response = await agent
+      .post('/api/v1/auth/signup')
+      .send({ email, password: 'demo-password-123' })
+      .expect(201);
+    return cookies(response)['XSRF-TOKEN']!.split(';')[0]!.split('=')[1]!;
+  }
+
+  function stubJira() {
+    const fetch = vi.fn(
+      async () => new Response(JSON.stringify({ accountId: 'acc-1', displayName: 'Alice A.' })),
+    );
+    vi.stubGlobal('fetch', fetch);
+    return fetch;
+  }
+
+  it('requires the CSRF header on state-changing session requests', async () => {
+    const agent = request.agent(t.app.getHttpServer());
+    await signUp(agent, 'csrf@identityhub.test');
+    const fetch = stubJira();
+
+    const missing = await agent.put('/api/v1/jira/connection').send(connectBody).expect(403);
+    expect(missing.body.type).toBe('csrf-check-failed');
+    const wrong = await agent
+      .put('/api/v1/jira/connection')
+      .set('X-XSRF-TOKEN', 'not-the-token')
+      .send(connectBody)
+      .expect(403);
+    expect(wrong.body.type).toBe('csrf-check-failed');
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it('rejects a non-Jira site without making an outbound request', async () => {
+    const agent = request.agent(t.app.getHttpServer());
+    const csrf = await signUp(agent, 'ssrf@identityhub.test');
+    const fetch = stubJira();
+
+    const response = await agent
+      .put('/api/v1/jira/connection')
+      .set('X-XSRF-TOKEN', csrf)
+      .send({ ...connectBody, siteUrl: 'http://169.254.169.254' })
+      .expect(400);
+    expect(response.body.errors[0].field).toBe('siteUrl');
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it('passes Jira’s Retry-After through on a 429', async () => {
+    const agent = request.agent(t.app.getHttpServer());
+    const csrf = await signUp(agent, 'retry@identityhub.test');
+    stubJira();
+    await agent
+      .put('/api/v1/jira/connection')
+      .set('X-XSRF-TOKEN', csrf)
+      .send(connectBody)
+      .expect(200);
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => new Response('{}', { status: 429, headers: { 'Retry-After': '30' } })),
+    );
+
+    const response = await agent.get('/api/v1/jira/projects').expect(429);
+    expect(response.headers['retry-after']).toBe('30');
+    expect(response.body.type).toBe('jira-rate-limited');
+  });
+
+  it('connects, never returns the token, and keeps each user’s connection separate', async () => {
+    const alice = request.agent(t.app.getHttpServer());
+    const bob = request.agent(t.app.getHttpServer());
+    const aliceCsrf = await signUp(alice, 'alice-jira@identityhub.test');
+    await signUp(bob, 'bob-jira@identityhub.test');
+    stubJira();
+
+    const connected = await alice
+      .put('/api/v1/jira/connection')
+      .set('X-XSRF-TOKEN', aliceCsrf)
+      .send(connectBody)
+      .expect(200);
+    expect(connected.body).toMatchObject({
+      connected: true,
+      siteUrl: 'https://acme.atlassian.net',
+    });
+    const status = await alice.get('/api/v1/jira/connection').expect(200);
+    expect(JSON.stringify([connected.body, status.body])).not.toContain(connectBody.apiToken);
+
+    await bob.get('/api/v1/jira/connection').expect(200, { connected: false });
+    const bobProjects = await bob.get('/api/v1/jira/projects').expect(409);
+    expect(bobProjects.body.type).toBe('jira-not-connected');
+
+    await alice.delete('/api/v1/jira/connection').set('X-XSRF-TOKEN', aliceCsrf).expect(204);
+    await alice.get('/api/v1/jira/connection').expect(200, { connected: false });
+  });
+});

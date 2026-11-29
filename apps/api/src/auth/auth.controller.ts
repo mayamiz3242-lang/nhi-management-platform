@@ -8,8 +8,7 @@ import { CredentialsDto, LoginDto } from './auth.dto.js';
 import { AuthService } from './auth.service.js';
 import { Public } from './public.decorator.js';
 import { CSRF_COOKIE, SESSION_COOKIE, SessionService } from './session.service.js';
-
-const CREDENTIAL_THROTTLE = { default: { limit: 10, ttl: 60_000 } };
+import { CREDENTIAL_THROTTLE } from './throttle.js';
 
 @ApiTags('auth')
 @Controller('auth')

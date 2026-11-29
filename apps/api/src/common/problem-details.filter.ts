@@ -34,7 +34,15 @@ export class ProblemDetailsFilter implements ExceptionFilter {
     const response = host.switchToHttp().getResponse<Response>();
     const problem = this.toProblem(exception);
     if (problem.status >= 500) {
-      this.logger.error(exception instanceof Error ? exception.stack : String(exception));
+      this.logger.error(
+        [
+          exception instanceof Error ? exception.stack : String(exception),
+          ...causes(exception),
+        ].join('\n  caused by '),
+      );
+    }
+    if (exception instanceof ProblemException && exception.retryAfterSeconds) {
+      response.setHeader('Retry-After', String(exception.retryAfterSeconds));
     }
     response.status(problem.status).type('application/problem+json').json(problem);
   }
@@ -66,4 +74,21 @@ export class ProblemDetailsFilter implements ExceptionFilter {
       detail: 'The error was logged. Try again, and contact support if it keeps happening.',
     };
   }
+}
+
+/**
+ * Name and message of each underlying cause, so a 502/504 keeps its root cause in the log.
+ * Never includes headers or response bodies; a SyntaxError's message can quote the body, so
+ * only its name is kept.
+ */
+function causes(exception: unknown): string[] {
+  const chain: string[] = [];
+  let current = exception instanceof Error ? exception.cause : undefined;
+  while (current instanceof Error && chain.length < 5) {
+    chain.push(
+      current.name === 'SyntaxError' ? current.name : `${current.name}: ${current.message}`,
+    );
+    current = current.cause;
+  }
+  return chain;
 }

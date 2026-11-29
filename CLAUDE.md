@@ -78,7 +78,7 @@ At runtime there is one origin (A7): `npm start` builds Angular and Nest serves 
 **Errors (A9).** Feature code throws `ProblemException` / the `Problems.*` helpers (`apps/api/src/common/problem.exception.ts`), which produce RFC 9457 Problem Details with field-level `errors[]`.
 
 - `title` and `detail` are written for the end user: say what happened and what to do next.
-- Jira errors (401/403/404/400 field errors/429/timeouts) are translated into messages a person can act on. Never pass raw Jira text straight through.
+- Jira errors (401/403/404/400 field errors/429/timeouts) are translated into messages a person can act on. Jira's own messages never become a title or detail; they may appear only in `errors[]` (A9d).
 
 **Validation (S6, U2).** A global ValidationPipe with `whitelist` + `forbidNonWhitelisted`. Limits and enums come from `@identityhub/shared` (`LIMITS`, `SEVERITIES`, …), so the form and the API enforce the same rules. Don't hard-code a limit on either side.
 

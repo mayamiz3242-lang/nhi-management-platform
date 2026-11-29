@@ -14,6 +14,7 @@ import { ProblemDetailsFilter } from './common/problem-details.filter.js';
 import { createValidationPipe } from './common/validation.pipe.js';
 import type { AppConfig } from './config/app-config.js';
 import { CoreModule } from './core.module.js';
+import { JiraModule } from './jira/jira.module.js';
 import { ServiceAccountsModule } from './service-accounts/service-accounts.module.js';
 
 @Module({})
@@ -28,6 +29,7 @@ export class AppModule implements NestModule {
         ServeStaticModule.forRoot({ rootPath: config.webDistPath, exclude: ['/api/{*path}'] }),
         AuthModule,
         ServiceAccountsModule,
+        JiraModule,
       ],
       providers: [
         // Rate limiting runs first, so throttled requests never reach session or key lookups.

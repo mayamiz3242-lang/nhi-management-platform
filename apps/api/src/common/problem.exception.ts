@@ -1,9 +1,20 @@
 import { HttpException } from '@nestjs/common';
 import type { FieldError, ProblemDetails } from '@identityhub/shared';
 
+export interface ProblemOptions {
+  retryAfterSeconds?: number;
+  cause?: unknown;
+}
+
 export class ProblemException extends HttpException {
-  constructor(readonly problem: ProblemDetails) {
-    super(problem, problem.status);
+  readonly retryAfterSeconds?: number;
+
+  constructor(
+    readonly problem: ProblemDetails,
+    options: ProblemOptions = {},
+  ) {
+    super(problem, problem.status, { cause: options.cause });
+    this.retryAfterSeconds = options.retryAfterSeconds;
   }
 
   static of(status: number, type: string, title: string, detail?: string, errors?: FieldError[]) {

@@ -10,6 +10,8 @@ export const LIMITS = {
   serviceAccountNameMax: 80,
   idempotencyKeyMax: 128,
   jiraTokenMax: 512,
+  siteUrlMax: 200,
+  projectQueryMax: 100,
   /** Rows per page in the recent tickets view (decision P3). */
   recentPageSize: 10,
 } as const;
