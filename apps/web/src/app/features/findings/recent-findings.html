@@ -1,0 +1,145 @@
+<section class="ih-card list" aria-labelledby="list-title">
+  <header>
+    <h2 id="list-title">
+      Recent findings
+      @if (projectName()) {
+        <span class="ih-muted">· {{ projectName() }}</span>
+      }
+    </h2>
+    <button
+      mat-button
+      type="button"
+      (click)="store.refresh()"
+      [disabled]="store.status() === 'loading' || store.refreshing()"
+    >
+      <mat-icon aria-hidden="true" svgIcon="refresh" />
+      Refresh
+    </button>
+  </header>
+
+  @if (store.refreshing()) {
+    <mat-progress-bar mode="indeterminate" aria-label="Refreshing the list" />
+  }
+
+  @switch (store.status()) {
+    @case ('error') {
+      <ih-error-banner [error]="store.error()" [retryable]="true" (retry)="store.refresh()" />
+    }
+    @case ('empty') {
+      <div class="empty">
+        <mat-icon aria-hidden="true" svgIcon="inbox" />
+        <p><strong>No findings yet in this project.</strong></p>
+        <p class="ih-muted">
+          Use the form to report the first one. Tickets created by scanners and CI pipelines show up
+          here too.
+        </p>
+      </div>
+    }
+    @default {
+      @if (store.status() === 'stale') {
+        <div class="stale" role="alert">
+          <mat-icon aria-hidden="true" svgIcon="sync_problem" />
+          <span>
+            Couldn't refresh – showing results from {{ store.lastLoadedAt() | date: 'shortTime' }}.
+            @if (store.error()?.title; as title) {
+              <span class="ih-muted">({{ title }})</span>
+            }
+          </span>
+          <button mat-button type="button" (click)="store.refresh()">Retry</button>
+        </div>
+      }
+      <div class="table-wrap">
+        <table
+          [class.dimmed]="store.status() === 'stale'"
+          [attr.aria-busy]="store.status() === 'loading' || store.refreshing()"
+        >
+          <thead>
+            <tr>
+              <th scope="col">Severity</th>
+              <th scope="col">Title</th>
+              <th
+                scope="col"
+                [attr.aria-sort]="store.order() === 'desc' ? 'descending' : 'ascending'"
+              >
+                <button
+                  class="sort"
+                  type="button"
+                  (click)="toggleOrder()"
+                  [disabled]="store.status() === 'loading'"
+                >
+                  Created
+                  <mat-icon
+                    aria-hidden="true"
+                    [svgIcon]="store.order() === 'desc' ? 'arrow_downward' : 'arrow_upward'"
+                  />
+                  <span class="visually-hidden"
+                    >, sorted {{ store.order() === 'desc' ? 'newest first' : 'oldest first' }}.
+                    Change order.</span
+                  >
+                </button>
+              </th>
+              <th scope="col">Status</th>
+            </tr>
+          </thead>
+          <tbody>
+            @if (store.status() === 'loading') {
+              @for (row of skeletonRows; track $index) {
+                <tr class="skeleton" aria-hidden="true">
+                  <td><span class="bone short"></span></td>
+                  <td><span class="bone long"></span></td>
+                  <td><span class="bone"></span></td>
+                  <td><span class="bone"></span></td>
+                </tr>
+              }
+            } @else {
+              @for (ticket of store.rows(); track ticket.issueKey) {
+                <tr>
+                  <td><ih-severity-badge [severity]="ticket.severity" /></td>
+                  <td class="title">
+                    <a [href]="ticket.url" target="_blank" rel="noopener noreferrer">
+                      {{ ticket.title }}
+                      <span class="visually-hidden"
+                        >(opens {{ ticket.issueKey }} in Jira in a new tab)</span
+                      >
+                    </a>
+                    <span class="key">{{ ticket.issueKey }}</span>
+                  </td>
+                  <td [title]="ticket.createdAt | date: 'medium'">
+                    {{ ticket.createdAt | relativeTime: clock.now() }}
+                  </td>
+                  <td>
+                    <ih-status-pill [status]="ticket.status" [category]="ticket.statusCategory" />
+                  </td>
+                </tr>
+              }
+            }
+          </tbody>
+        </table>
+      </div>
+      <footer>
+        <span class="ih-muted"
+          >Page {{ store.pageNumber() }} · {{ store.pageSize }} per page · sorted by created,
+          {{ store.order() === 'desc' ? 'newest' : 'oldest' }} first</span
+        >
+        <span class="pager">
+          <button
+            mat-stroked-button
+            type="button"
+            (click)="store.previousPage()"
+            [disabled]="!store.hasPrevious() || store.status() === 'loading'"
+          >
+            Previous
+          </button>
+          <button
+            mat-stroked-button
+            type="button"
+            (click)="store.nextPage()"
+            [disabled]="!store.hasNext() || store.status() === 'loading'"
+          >
+            Next
+          </button>
+        </span>
+      </footer>
+    }
+  }
+</section>

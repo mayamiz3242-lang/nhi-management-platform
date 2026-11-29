@@ -1,0 +1,111 @@
+<main class="ih-page">
+  <h1 class="ih-page-title">Jira connection</h1>
+
+  @switch (store.status()) {
+    @case ('error') {
+      <ih-error-banner [error]="store.error()" [retryable]="true" (retry)="store.load()" />
+    }
+    @case ('ready') {
+      <ih-error-banner [error]="actionError()" [reasons]="reasons()" />
+
+      @if (store.connection()?.connected && !editing()) {
+        <section class="ih-card connected" aria-labelledby="connected-title">
+          <div class="status">
+            <mat-icon class="ok" aria-hidden="true" svgIcon="check_circle" />
+            <h2 id="connected-title">Connected to Jira</h2>
+          </div>
+          @if (store.needsReconnect()) {
+            <p class="warning" role="alert">
+              Jira rejected the saved API token. It may have been revoked or expired. Connect again
+              with a new token.
+            </p>
+          }
+          <dl>
+            <dt>Site</dt>
+            <dd>
+              <a [href]="store.connection()?.siteUrl" target="_blank" rel="noopener noreferrer">{{
+                store.connection()?.siteUrl
+              }}</a>
+            </dd>
+            <dt>Jira account</dt>
+            <dd>{{ store.connection()?.jiraDisplayName }} ({{ store.connection()?.email }})</dd>
+            <dt>Verified</dt>
+            <dd [title]="store.connection()?.lastVerifiedAt | date: 'medium'">
+              {{ store.connection()?.lastVerifiedAt | relativeTime: clock.now() }}
+            </dd>
+          </dl>
+          <div class="actions">
+            <button mat-flat-button type="button" (click)="startEditing()">Reconnect</button>
+            <button mat-button type="button" (click)="disconnect()" [disabled]="disconnecting()">
+              {{ disconnecting() ? 'Disconnecting…' : 'Disconnect' }}
+            </button>
+          </div>
+        </section>
+      } @else {
+        <section class="ih-card" aria-labelledby="connect-title">
+          <h2 id="connect-title" class="form-title">Connect your Jira Cloud site</h2>
+          <p class="ih-muted">
+            IdentityHub creates finding tickets with your Jira account. Create an API token at
+            <a
+              href="https://id.atlassian.com/manage-profile/security/api-tokens"
+              target="_blank"
+              rel="noopener noreferrer"
+              >id.atlassian.com</a
+            >. It is stored encrypted and never shown again.
+          </p>
+
+          <form [formGroup]="form" (ngSubmit)="connect()" novalidate>
+            <mat-form-field appearance="outline" class="ih-full-width">
+              <mat-label>Jira site</mat-label>
+              <input
+                matInput
+                formControlName="siteUrl"
+                placeholder="acme.atlassian.net"
+                autocomplete="url"
+                required
+              />
+              <mat-hint>Your site name or full URL, e.g. acme.atlassian.net</mat-hint>
+              @if (fieldError(form.controls.siteUrl, 'Jira site'); as message) {
+                <mat-error>{{ message }}</mat-error>
+              }
+            </mat-form-field>
+
+            <mat-form-field appearance="outline" class="ih-full-width">
+              <mat-label>Atlassian account email</mat-label>
+              <input matInput type="email" formControlName="email" autocomplete="email" required />
+              @if (fieldError(form.controls.email, 'Email'); as message) {
+                <mat-error>{{ message }}</mat-error>
+              }
+            </mat-form-field>
+
+            <mat-form-field appearance="outline" class="ih-full-width">
+              <mat-label>API token</mat-label>
+              <input
+                matInput
+                type="password"
+                formControlName="apiToken"
+                autocomplete="off"
+                required
+              />
+              @if (fieldError(form.controls.apiToken, 'API token'); as message) {
+                <mat-error>{{ message }}</mat-error>
+              }
+            </mat-form-field>
+
+            <div class="actions">
+              <button mat-flat-button type="submit" [disabled]="submitting()">
+                {{ submitting() ? 'Verifying…' : 'Connect Jira' }}
+              </button>
+              @if (editing()) {
+                <button mat-button type="button" (click)="editing.set(false)">Cancel</button>
+              }
+            </div>
+          </form>
+        </section>
+      }
+    }
+    @default {
+      <mat-progress-bar mode="indeterminate" aria-label="Loading the Jira connection" />
+    }
+  }
+</main>

@@ -1,0 +1,51 @@
+<main class="ih-page">
+  <h1 class="ih-page-title">NHI findings</h1>
+
+  @switch (jira.status()) {
+    @case ('error') {
+      <ih-error-banner [error]="jira.error()" [retryable]="true" (retry)="jira.load()" />
+    }
+    @case ('ready') {
+      @if (jira.connected()) {
+        <div class="layout">
+          <section class="ih-card report">
+            <ih-project-picker (changed)="projectError.set(null)" />
+            <ih-error-banner
+              [error]="projectError()?.error ?? projects.problem()"
+              [reasons]="projectError()?.reasons ?? []"
+            />
+            <ih-finding-form
+              [project]="projects.selected()"
+              (created)="onCreated($event)"
+              (projectError)="projectError.set($event)"
+            />
+          </section>
+
+          @if (projects.selected(); as project) {
+            <ih-recent-findings [projectName]="project.name" />
+          } @else {
+            <section class="ih-card pick">
+              <p>
+                <strong>{{
+                  projects.problem() ? 'Pick another project' : 'Pick a Jira project'
+                }}</strong>
+              </p>
+              <p class="ih-muted">Its recent IdentityHub findings appear here.</p>
+            </section>
+          }
+        </div>
+      } @else {
+        <section class="ih-card connect" aria-labelledby="connect-title">
+          <h2 id="connect-title">Connect Jira to start reporting findings</h2>
+          <p class="ih-muted">
+            IdentityHub files each finding as a ticket in your Jira Cloud project.
+          </p>
+          <a mat-flat-button routerLink="/settings/jira">Connect Jira</a>
+        </section>
+      }
+    }
+    @default {
+      <mat-progress-bar mode="indeterminate" aria-label="Loading" />
+    }
+  }
+</main>

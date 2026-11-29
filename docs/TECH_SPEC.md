@@ -573,7 +573,12 @@ stateDiagram-v2
   Refreshing --> Stale: failure (keep last rows, banner + retry)
   Stale --> Refreshing: retry
   Error --> Loading: retry
+  Ready --> Loading: next / previous page, sort change (skeleton)
+  Loading --> Stale: page or sort change failed (previous page restored, P4a)
+  Loading --> Idle: project not found / forbidden (picker shows why, P9a)
 ```
+
+A failed page or sort change returns to the page the user saw, marked stale, so Retry reloads that page (P4a). A `jira-project-not-found` or `jira-forbidden` answer drops the project instead of showing a Retry that can never succeed (P9a).
 
 ---
 
@@ -583,7 +588,9 @@ stateDiagram-v2
 
 - Angular 22: standalone components, signals, zoneless change detection.
 - Angular Material for form controls, autocomplete, snackbar and dialogs. A custom table and badges match the mockup.
-- Typed reactive forms. Validators are built from `@identityhub/shared` `LIMITS`, so the client and server agree.
+- Typed reactive forms. Validators are built from `@identityhub/shared` `LIMITS`, the enums and `SINGLE_LINE_PATTERN`, so the client and server agree.
+- Fonts (Roboto, from an npm package) are self-hosted; icons are nine static SVGs from Google's Material Symbols set in `apps/web/public/icons/`, registered once with `MatIconRegistry` (`core/icons.ts`) and used as `<mat-icon svgIcon="…">` instead of the 4 MB icon font (U8a). Angular's critical-CSS inlining is off, so the production CSP stays `'self'` only (U8, U9). Material 3 with a neutral palette; the findings table follows the mockup (U10).
+- `npm run dev` serves the app on `:4200` and proxies `/api` to `:3000` (`apps/web/proxy.conf.json`).
 
 ### 9.2 Routes
 
@@ -598,14 +605,18 @@ When Jira isn't connected, the Findings page shows a call to action: "Connect Ji
 
 ### 9.3 State (signals stores)
 
-- **`AuthStore`:** `user`, `status: unknown | authenticated | anonymous`. It's loaded on startup from `GET /auth/me`.
+- **User-scoped stores reset when the user changes** (sign-out, a 401, another user signing in on the same tab): `JiraConnectionStore`, `ProjectStore` and `RecentFindingsStore` (and the service-accounts store) each call `resetOnUserChange()` (`core/user-scope.ts`), an effect that tracks only `auth.user()?.id` (T1a).
+- **`AuthStore`:** `user`, `status: unknown | authenticated | anonymous`. It's loaded on startup from `GET /auth/me`. `logout()` never throws: it always ends the session locally and returns whether the server confirmed; if not, the app still goes to `/login` and says the server session may stay active until it expires (S1e).
 - **`JiraConnectionStore`:** connection status, plus connect and disconnect.
-- **`ProjectStore`:** the selected project. Remembered in `localStorage` per user (P9), with reads and writes wrapped in try/catch.
+- **`ProjectStore`:** the selected project. Remembered in `localStorage` per user as `{siteUrl, key, name}`, and only restored for the same Jira site (P9, P9a); reads and writes wrapped in try/catch. When the list reports the project as not found or forbidden, the store forgets it and keeps the reason, which is shown next to the picker with "Pick another project" (P9a).
 - **`RecentFindingsStore`:**
-  - State: `{ projectKey, rows, pageTokens[], pageIndex, nextPageToken, status, stale, lastLoadedAt, error, order }`.
+  - State: `{ projectKey, order, rows, pageTokens[], pageIndex, nextPageToken, status, refreshing, lastLoadedAt, error }`, with `status` one of `idle | loading | ready | empty | error | stale`.
+  - Skeleton rows only when there is nothing to show (first load, page change, sort change); a refresh keeps the rows and shows a thin progress bar (U13).
+  - A failed page or sort change restores the previous page as stale (P4a); every successful load moves the shared `Clock` forward (U3a).
   - Implements the state machine in §8.3.
   - "Previous" pops from the stack of page tokens already seen (P3).
-  - Only the latest request may update state: a request id, or `switchMap`. A slow response for an old project or page can't overwrite a newer one.
+  - Only the latest request may update state (a request counter). A slow response for an old project or page can't overwrite a newer one.
+  - After a create, page 1 is reloaded with `reconcile=<issueId>` (R7a).
 - **`ServiceAccountsStore`:** list, create (it holds the one-time plaintext key until the dialog closes, then drops it), revoke.
 
 ### 9.4 UI states (U1)
@@ -618,7 +629,8 @@ When Jira isn't connected, the Findings page shows a call to action: "Connect Ji
 | Jira connect     | Button "Verifying…"                  | Connect form                                             | Mapped message ("Jira didn't accept…")                                                                                    | Connected card with site and display name                                                            |
 | Service accounts | Skeleton                             | "No service accounts yet" + explanation                  | Banner + retry                                                                                                            | Key dialog: "Copy this key now — you won't see it again"                                             |
 
-- **Severity** is a colored badge. **Created** is relative time ("3 minutes ago") with the absolute time on hover (U3).
+- **Severity** is a colored badge. **Created** is relative time ("3 minutes ago") with the absolute time on hover (U3). Relative times take `now` from a root `Clock` that ticks once a minute and is moved forward after each list load, so they stay current (U3a).
+- **The project picker checks a typed key on Enter only**, not on blur, and ignores the answer if the user picked another project meanwhile. Leaving the field puts the selected project's name back, without calling Jira.
 - **Titles open the Jira issue** in a new tab (`target="_blank" rel="noopener noreferrer"`).
 
 ### 9.5 HTTP layer
@@ -626,9 +638,12 @@ When Jira isn't connected, the Findings page shows a call to action: "Connect Ji
 - `withXsrfConfiguration` uses the default `XSRF-TOKEN` cookie and `X-XSRF-TOKEN` header.
 - **Error interceptor:**
   - parses Problem Details into a typed `AppError`;
-  - on `401` → clears `AuthStore` and redirects to `/login?returnUrl=…`;
+  - on `401` from any call except login, sign-up and `me` → clears `AuthStore` and redirects to `/login?returnUrl=…&reason=session-ended`, which shows "Your session ended";
+  - after login, `returnUrl` is followed only if it is a path inside the app (no `//host`, no backslashes, no other scheme), so it can't be used as an open redirect (S1d);
   - `424 jira-auth-failed` → a "Reconnect Jira" banner with a link.
 - **Network failures** become an `AppError` of type `network`: "Can't reach IdentityHub. Check your connection."
+- **Form errors:** a Problem Details `errors[]` entry goes onto the form control with the same name; entries without a matching control (Jira's own field ids such as `customfield_10010`, or `jira`) are listed in the banner. Problems with the project itself (`jira-labels-not-allowed`, `jira-no-issue-type`, `jira-project-not-found`, `jira-forbidden`) are shown next to the project picker, not as form errors (U14).
+- **The finding form keeps one `Idempotency-Key` per finding** (A4d): created on the first submit, reused when the same finding is submitted again (e.g. after a lost response), and dropped after a success, when any field changes, or when the project changes. A replayed answer shows "Already created KAN-17".
 
 ### 9.6 Accessibility (U5)
 

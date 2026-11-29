@@ -4,7 +4,20 @@
   "rules": {
     "typescript/no-floating-promises": "error",
     "typescript/no-explicit-any": "error",
-    "no-console": ["error", { "allow": ["warn", "error"] }]
+    "no-console": [
+      "error",
+      {
+        "allow": ["warn", "error"]
+      }
+    ]
   },
-  "ignorePatterns": ["**/generated/**", "**/dist/**", "**/*.spec.ts"]
+  "ignorePatterns": ["**/generated/**", "**/dist/**", "**/*.spec.ts"],
+  "overrides": [
+    {
+      "files": ["apps/web/src/**/*.ts"],
+      "rules": {
+        "typescript/unbound-method": "off"
+      }
+    }
+  ]
 }

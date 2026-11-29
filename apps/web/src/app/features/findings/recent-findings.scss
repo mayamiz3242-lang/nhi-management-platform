@@ -1,0 +1,142 @@
+header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 8px;
+}
+
+h2 {
+  font: var(--mat-sys-title-medium);
+  margin: 0;
+}
+
+.table-wrap {
+  overflow-x: auto;
+}
+
+table {
+  width: 100%;
+  border-collapse: collapse;
+  transition: opacity 0.2s;
+}
+
+table.dimmed {
+  opacity: 0.55;
+}
+
+th,
+td {
+  text-align: left;
+  padding: 10px 8px;
+  border-bottom: 1px solid var(--ih-border);
+  vertical-align: middle;
+}
+
+th {
+  font: var(--mat-sys-label-large);
+  color: var(--ih-text-muted);
+}
+
+.sort {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  border: 0;
+  background: none;
+  font: inherit;
+  color: inherit;
+  cursor: pointer;
+  padding: 0;
+}
+
+.sort mat-icon {
+  font-size: 18px;
+  width: 18px;
+  height: 18px;
+}
+
+.title a {
+  color: var(--ih-text);
+  font-weight: 500;
+}
+
+.key {
+  margin-left: 8px;
+  color: var(--ih-text-muted);
+  font: var(--mat-sys-label-medium);
+}
+
+.bone {
+  display: block;
+  height: 12px;
+  width: 80px;
+  border-radius: 6px;
+  background: linear-gradient(90deg, #eceff3 25%, #f6f7f9 50%, #eceff3 75%);
+  background-size: 200% 100%;
+  animation: shimmer 1.2s infinite;
+}
+
+.bone.short {
+  width: 60px;
+}
+
+.bone.long {
+  width: 70%;
+}
+
+@keyframes shimmer {
+  to {
+    background-position: -200% 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .bone {
+    animation: none;
+  }
+}
+
+.stale {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+  margin-bottom: 8px;
+  border-radius: var(--ih-radius);
+  background: var(--ih-warning-bg);
+  color: var(--ih-warning);
+}
+
+.stale span {
+  flex: 1;
+}
+
+.empty {
+  text-align: center;
+  padding: 32px 16px;
+}
+
+.empty mat-icon {
+  font-size: 40px;
+  width: 40px;
+  height: 40px;
+  color: var(--ih-text-muted);
+}
+
+.empty p {
+  margin: 4px 0;
+}
+
+footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-top: 12px;
+  flex-wrap: wrap;
+}
+
+.pager {
+  display: flex;
+  gap: 8px;
+}

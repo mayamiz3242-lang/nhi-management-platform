@@ -1,1 +1,87 @@
-/* You can add global styles to this file, and also import other style files */
+@use '@angular/material' as mat;
+// Self-hosted, so the app makes no requests to Google Fonts and the CSP stays 'self' (decisions U8, U8a).
+@use '@fontsource/roboto/400' as roboto-regular;
+@use '@fontsource/roboto/500' as roboto-medium;
+
+html {
+  color-scheme: light;
+  @include mat.theme(
+    (
+      color: (
+        primary: mat.$azure-palette,
+        tertiary: mat.$blue-palette,
+        theme-type: light,
+      ),
+      typography: Roboto,
+      density: 0,
+    )
+  );
+
+  --ih-bg: #f6f7f9;
+  --ih-surface: #ffffff;
+  --ih-border: #e3e6eb;
+  --ih-text: #1b1f24;
+  --ih-text-muted: #5f6b7a;
+  --ih-danger: #b3261e;
+  --ih-danger-bg: #fdecea;
+  --ih-warning: #8a5a00;
+  --ih-warning-bg: #fff4dc;
+  --ih-success: #1e6b3a;
+  --ih-success-bg: #e6f4ea;
+  --ih-info-bg: #e8f0fe;
+  --ih-info-border: #c6d7f5;
+  --ih-success-border: #b7dcc3;
+  --ih-danger-border: #f2b8b5;
+  --ih-warning-border: #f3d38a;
+  --ih-neutral: #3c4a5c;
+  --ih-neutral-bg: #eef1f5;
+  --ih-neutral-border: #cfd6df;
+  --ih-radius: 8px;
+}
+
+html,
+body {
+  height: 100%;
+}
+
+body {
+  margin: 0;
+  background: var(--ih-bg);
+  color: var(--ih-text);
+  font: var(--mat-sys-body-medium);
+}
+
+.ih-card {
+  background: var(--ih-surface);
+  border: 1px solid var(--ih-border);
+  border-radius: var(--ih-radius);
+  padding: 24px;
+}
+
+.ih-page {
+  max-width: 1100px;
+  margin: 0 auto;
+  padding: 24px 16px 48px;
+}
+
+.ih-page-title {
+  font: var(--mat-sys-headline-small);
+  margin: 0 0 16px;
+}
+
+.ih-muted {
+  color: var(--ih-text-muted);
+}
+
+.ih-full-width {
+  width: 100%;
+}
+
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+}

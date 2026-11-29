@@ -1,0 +1,115 @@
+<form [formGroup]="form" (ngSubmit)="submit()" novalidate aria-labelledby="form-title">
+  <h2 id="form-title" class="title">Report a finding</h2>
+  <ih-error-banner [error]="error()" [reasons]="reasons()" />
+
+  <mat-form-field appearance="outline" subscriptSizing="dynamic" class="ih-full-width">
+    <mat-label>Title</mat-label>
+    <input
+      matInput
+      formControlName="title"
+      placeholder="Stale service account: svc-deploy-prod"
+      required
+    />
+    @if (message('title', 'Title'); as message) {
+      <mat-error>{{ message }}</mat-error>
+    }
+  </mat-form-field>
+
+  <div class="row">
+    <mat-form-field appearance="outline" subscriptSizing="dynamic">
+      <mat-label>Severity</mat-label>
+      <mat-select formControlName="severity" required>
+        @for (option of options.severities; track option.value) {
+          <mat-option [value]="option.value">{{ option.label }}</mat-option>
+        }
+      </mat-select>
+      @if (message('severity', 'Severity'); as message) {
+        <mat-error>{{ message }}</mat-error>
+      }
+    </mat-form-field>
+
+    <mat-form-field appearance="outline" subscriptSizing="dynamic">
+      <mat-label>Finding type</mat-label>
+      <mat-select formControlName="findingType" required>
+        @for (option of options.findingTypes; track option.value) {
+          <mat-option [value]="option.value">{{ option.label }}</mat-option>
+        }
+      </mat-select>
+      @if (message('findingType', 'Finding type'); as message) {
+        <mat-error>{{ message }}</mat-error>
+      }
+    </mat-form-field>
+  </div>
+
+  <div class="row">
+    <mat-form-field appearance="outline" subscriptSizing="dynamic">
+      <mat-label>Identity type</mat-label>
+      <mat-select formControlName="identityType" required>
+        @for (option of options.identityTypes; track option.value) {
+          <mat-option [value]="option.value">{{ option.label }}</mat-option>
+        }
+      </mat-select>
+      @if (message('identityType', 'Identity type'); as message) {
+        <mat-error>{{ message }}</mat-error>
+      }
+    </mat-form-field>
+
+    <mat-form-field appearance="outline" subscriptSizing="dynamic">
+      <mat-label>Identity</mat-label>
+      <input matInput formControlName="identityIdentifier" placeholder="svc-deploy-prod" required />
+      <mat-hint>Name or ID. Don't paste secrets; known formats are masked.</mat-hint>
+      @if (message('identityIdentifier', 'Identity'); as message) {
+        <mat-error>{{ message }}</mat-error>
+      }
+    </mat-form-field>
+  </div>
+
+  <div class="row">
+    <mat-form-field appearance="outline" subscriptSizing="dynamic">
+      <mat-label>Platform</mat-label>
+      <mat-select formControlName="platform">
+        <mat-option [value]="null">Not specified</mat-option>
+        @for (option of options.platforms; track option.value) {
+          <mat-option [value]="option.value">{{ option.label }}</mat-option>
+        }
+      </mat-select>
+    </mat-form-field>
+
+    <mat-form-field appearance="outline" subscriptSizing="dynamic">
+      <mat-label>Environment</mat-label>
+      <mat-select formControlName="environment">
+        <mat-option [value]="null">Not specified</mat-option>
+        @for (option of options.environments; track option.value) {
+          <mat-option [value]="option.value">{{ option.label }}</mat-option>
+        }
+      </mat-select>
+    </mat-form-field>
+  </div>
+
+  <mat-form-field appearance="outline" subscriptSizing="dynamic" class="ih-full-width">
+    <mat-label>Details</mat-label>
+    <textarea
+      matInput
+      formControlName="description"
+      rows="4"
+      placeholder="Evidence, impact, owner, suggested fix…"
+    ></textarea>
+    <mat-hint
+      >Optional. Don't paste secrets; known formats are masked before anything reaches
+      Jira.</mat-hint
+    >
+    <mat-hint align="end"
+      >{{ form.controls.description.value.length }} / {{ limits.descriptionMax }}</mat-hint
+    >
+    @if (message('description', 'Details'); as message) {
+      <mat-error>{{ message }}</mat-error>
+    }
+  </mat-form-field>
+
+  <button mat-flat-button type="submit" [disabled]="submitting() || !project()">
+    {{ submitting() ? 'Creating…' : 'Create Jira ticket' }}
+  </button>
+  @if (!project()) {
+    <span class="ih-muted pick-first">Pick a project first.</span>
+  }
+</form>

@@ -1,0 +1,47 @@
+<mat-form-field appearance="outline" class="ih-full-width" subscriptSizing="dynamic">
+  <mat-label>Jira project</mat-label>
+  <input
+    matInput
+    [formControl]="query"
+    [matAutocomplete]="projectList"
+    placeholder="Search by name, or type a key like NHI"
+    (keydown.enter)="checkTyped()"
+    (blur)="showSelection()"
+    aria-describedby="project-help"
+  />
+  <mat-autocomplete
+    #projectList="matAutocomplete"
+    (optionSelected)="choose($event)"
+    [displayWith]="display"
+  >
+    @switch (search().status) {
+      @case ('loading') {
+        <mat-option disabled>Searching…</mat-option>
+      }
+      @case ('error') {
+        <mat-option disabled>{{ search().error?.title }}</mat-option>
+      }
+      @default {
+        @for (project of search().projects; track project.key) {
+          <mat-option [value]="project">
+            <span>{{ project.name }}</span>
+            <span class="key">{{ project.key }}</span>
+          </mat-option>
+        } @empty {
+          <mat-option disabled>No projects you can create issues in match this search</mat-option>
+        }
+      }
+    }
+  </mat-autocomplete>
+  @if (checking()) {
+    <mat-hint id="project-help">Checking the project key…</mat-hint>
+  } @else if (keyError(); as message) {
+    <mat-hint id="project-help" class="key-error" role="alert">{{ message }}</mat-hint>
+  } @else if (search().status === 'ready' && search().projects.length >= searchLimit) {
+    <mat-hint id="project-help"
+      >Showing the first {{ searchLimit }} projects. Type to narrow the list.</mat-hint
+    >
+  } @else {
+    <mat-hint id="project-help">Search by name, or type a key like NHI and press Enter.</mat-hint>
+  }
+</mat-form-field>

@@ -1,0 +1,54 @@
+section {
+  max-width: 560px;
+}
+
+.status {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.status h2,
+.form-title {
+  font: var(--mat-sys-title-medium);
+  margin: 0;
+}
+
+.ok {
+  color: var(--ih-success);
+}
+
+.warning {
+  background: var(--ih-warning-bg);
+  color: var(--ih-warning);
+  padding: 12px 16px;
+  border-radius: var(--ih-radius);
+}
+
+dl {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: 8px 24px;
+  margin: 20px 0;
+}
+
+dt {
+  color: var(--ih-text-muted);
+}
+
+dd {
+  margin: 0;
+}
+
+form {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-top: 16px;
+}
+
+.actions {
+  display: flex;
+  gap: 8px;
+  margin-top: 8px;
+}
