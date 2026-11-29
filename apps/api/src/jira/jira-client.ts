@@ -46,6 +46,29 @@ export interface JiraProjectDto {
   name: string;
 }
 
+export interface JiraIssueTypeDto {
+  id: string;
+  name: string;
+  untranslatedName?: string;
+  subtask: boolean;
+  hierarchyLevel?: number;
+}
+
+export interface JiraSearchIssue {
+  key: string;
+  fields: {
+    summary: string;
+    created: string;
+    labels?: string[];
+    status?: { name: string; statusCategory?: { key: string } };
+  };
+}
+
+export interface JiraSearchPage {
+  issues: JiraSearchIssue[];
+  nextPageToken?: string;
+}
+
 export class JiraClient {
   constructor(private readonly credentials: JiraCredentialProvider) {}
 
@@ -66,6 +89,38 @@ export class JiraClient {
   async findCreatableProject(key: string): Promise<JiraProjectDto | null> {
     const [project] = await this.projectSearch({ keys: key });
     return project ?? null;
+  }
+
+  async createIssueTypes(projectKey: string): Promise<JiraIssueTypeDto[]> {
+    const page = await this.request<{
+      issueTypes?: JiraIssueTypeDto[];
+      values?: JiraIssueTypeDto[];
+    }>(
+      'GET',
+      `/rest/api/3/issue/createmeta/${encodeURIComponent(projectKey)}/issuetypes?maxResults=50`,
+    );
+    return page.issueTypes ?? page.values ?? []; // Jira has returned both shapes over time
+  }
+
+  createIssue(fields: Record<string, unknown>): Promise<{ id: string; key: string }> {
+    return this.request('POST', '/rest/api/3/issue', { fields });
+  }
+
+  /** Enhanced JQL search: token-based paging, no total count (the old /search is deprecated). */
+  searchIssues(
+    jql: string,
+    maxResults: number,
+    fields: string[],
+    nextPageToken?: string,
+    reconcileIssues?: number[],
+  ): Promise<JiraSearchPage> {
+    return this.request('POST', '/rest/api/3/search/jql', {
+      jql,
+      maxResults,
+      fields,
+      nextPageToken,
+      reconcileIssues,
+    });
   }
 
   private async projectSearch(filter: Record<string, string>): Promise<JiraProjectDto[]> {

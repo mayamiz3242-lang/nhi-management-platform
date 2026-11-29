@@ -1,5 +1,10 @@
 import { JiraError, type JiraErrorBody } from './jira-client.js';
-import { jiraConnectProblem, jiraProblem, jiraProjectNotFound } from './jira-errors.js';
+import {
+  jiraConnectProblem,
+  jiraNoIssueType,
+  jiraProblem,
+  jiraProjectNotFound,
+} from './jira-errors.js';
 
 const http = (status: number, body?: JiraErrorBody, retryAfterSeconds?: number) =>
   new JiraError('http', { status, body, retryAfterSeconds });
@@ -47,6 +52,13 @@ describe('jiraProblem (TECH_SPEC §7.5)', () => {
       type: 'jira-project-not-found',
       title: 'Jira project KAN was not found',
       detail: "It doesn't exist, or your Jira account can't create issues in it.",
+    });
+  });
+
+  it('explains a project without a usable issue type (422)', () => {
+    expect(jiraNoIssueType('KAN').problem).toMatchObject({
+      status: 422,
+      type: 'jira-no-issue-type',
     });
   });
 
@@ -100,6 +112,25 @@ describe('jiraProblem (TECH_SPEC §7.5)', () => {
       expect(problem.errors).toEqual([
         { field: 'customfield_10010', message: 'Team is required.' },
       ]);
+    });
+
+    it('explains a create screen without the Labels field (422)', () => {
+      const error = http(400, {
+        errors: {
+          labels: "Field 'labels' cannot be set. It is not on the appropriate screen, or unknown.",
+        },
+      });
+      const problem = jiraProblem(error, {
+        projectKey: 'KAN',
+        sentFields: ['summary', 'labels'],
+      }).problem;
+      expect(problem).toMatchObject({
+        status: 422,
+        type: 'jira-labels-not-allowed',
+        title: "Project KAN doesn't accept labels on new issues",
+      });
+      expect(problem.detail).not.toContain('cannot be set');
+      expect(problem.errors).toEqual([{ field: 'labels', message: error.body!.errors!['labels'] }]);
     });
 
     it('when Jira reports a sent field and an unsent one, answers 422 listing only the unsent one', () => {

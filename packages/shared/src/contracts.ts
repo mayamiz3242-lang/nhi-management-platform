@@ -72,10 +72,14 @@ export interface CreateFindingRequest {
 
 export interface CreatedFinding {
   issueKey: string;
+  /** Jira's numeric issue id; pass it as `reconcile` when reloading the list right after a create (R7a). Absent on replays. */
+  issueId?: string;
   issueUrl: string;
   projectKey: string;
   /** True when this response replays an earlier request with the same Idempotency-Key. */
   replayed: boolean;
+  /** How many secrets were masked before the finding was sent to Jira (decision S5a). */
+  redactedSecrets: number;
 }
 
 export interface FindingTicket {

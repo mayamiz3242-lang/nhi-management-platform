@@ -105,6 +105,16 @@ export function jiraProjectNotFound(projectKey: string): ProblemException {
   );
 }
 
+/** 422 for a project without a standard issue type (P11a). */
+export function jiraNoIssueType(projectKey: string): ProblemException {
+  return ProblemException.of(
+    422,
+    'jira-no-issue-type',
+    `Project ${projectKey} has no issue type IdentityHub can use`,
+    'IdentityHub creates a Task, or another standard type such as Bug or Story. Pick another project, or ask a Jira admin to add one.',
+  );
+}
+
 /** Errors while connecting: here a 401/403/404 means the details the user typed are wrong. */
 export function jiraConnectProblem(error: unknown, siteUrl: string): ProblemException {
   if (error instanceof JiraError && error.kind === 'http') {
@@ -164,6 +174,17 @@ function badRequest(
       message,
     }),
   );
+  if (error.body?.errors?.['labels'] && context.sentFields?.includes('labels')) {
+    // Our labels are fixed and valid, so this means the create screen has no Labels field.
+    const project = context.projectKey ? `Project ${context.projectKey}` : 'This project';
+    return problem(
+      422,
+      'jira-labels-not-allowed',
+      `${project} doesn't accept labels on new issues`,
+      'IdentityHub needs labels to find its tickets. Ask a Jira admin to add the Labels field to the create screen.',
+      [{ field: 'labels', message: error.body.errors['labels'] }],
+    );
+  }
   const required = fieldErrors.filter(
     (e) => context.sentFields && !context.sentFields.includes(e.field),
   );

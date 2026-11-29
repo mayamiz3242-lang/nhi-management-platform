@@ -12,7 +12,7 @@ interface KeyRow {
   expiresAt: Date | null;
   lastUsedAt: Date | null;
   revokedAt: Date | null;
-  serviceAccount: { tenantId: string; scopes: string; revokedAt: Date | null };
+  serviceAccount: { tenantId: string; name: string; scopes: string; revokedAt: Date | null };
 }
 
 /** In-memory stand-in for the ApiKey table: just the calls ApiKeyAuthenticator makes. */
@@ -52,7 +52,12 @@ describe('ApiKeyAuthenticator', () => {
       expiresAt: null,
       lastUsedAt: null,
       revokedAt: null,
-      serviceAccount: { tenantId: 'user-1', scopes: 'findings:create', revokedAt: null },
+      serviceAccount: {
+        tenantId: 'user-1',
+        name: 'ci-pipeline',
+        scopes: 'findings:create',
+        revokedAt: null,
+      },
     });
   });
 
@@ -69,6 +74,7 @@ describe('ApiKeyAuthenticator', () => {
       kind: 'service_account',
       tenantId: 'user-1',
       serviceAccountId: 'sa-1',
+      serviceAccountName: 'ci-pipeline',
       apiKeyId: 'key-1',
       scopes: ['findings:create'],
     });

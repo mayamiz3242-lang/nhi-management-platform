@@ -54,6 +54,7 @@ export class ApiKeyAuthenticator {
       kind: 'service_account',
       tenantId: key.serviceAccount.tenantId, // the owner's tenant, so the owner's Jira connection is used (decision S4)
       serviceAccountId: key.serviceAccountId,
+      serviceAccountName: key.serviceAccount.name,
       apiKeyId: key.id,
       scopes: key.serviceAccount.scopes.split(' ').filter(Boolean),
     };

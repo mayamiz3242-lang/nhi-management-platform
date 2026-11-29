@@ -26,6 +26,7 @@ const KEY_PRINCIPAL: ServiceAccountPrincipal = {
   kind: 'service_account',
   tenantId: 'user-1',
   serviceAccountId: 'sa-1',
+  serviceAccountName: 'ci-pipeline',
   apiKeyId: 'key-1',
   scopes: ['findings:create'],
 };

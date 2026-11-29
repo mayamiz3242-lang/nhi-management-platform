@@ -40,6 +40,7 @@ describe('TenantContext', () => {
         kind: 'service_account',
         tenantId: 't',
         serviceAccountId: 's',
+        serviceAccountName: 'ci',
         apiKeyId: 'k',
         scopes: [],
       });

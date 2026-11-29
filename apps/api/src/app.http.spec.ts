@@ -322,3 +322,208 @@ describe('HTTP API (Jira connection)', () => {
     await alice.get('/api/v1/jira/connection').expect(200, { connected: false });
   });
 });
+
+describe('HTTP API (findings)', () => {
+  const finding = {
+    projectKey: 'KAN',
+    title: 'Stale service account: svc-deploy-prod',
+    severity: 'high',
+    identityType: 'service_account',
+    identityIdentifier: 'svc-deploy-prod',
+    findingType: 'stale',
+  };
+  const searchPage = {
+    issues: [
+      {
+        key: 'KAN-7',
+        fields: {
+          summary: finding.title,
+          created: '2026-11-29T15:04:05.000+0200',
+          labels: ['identityhub', 'severity-high'],
+          status: { name: 'To Do', statusCategory: { key: 'new' } },
+        },
+      },
+    ],
+  };
+
+  /** A fake Jira site; records the Authorization header of every call. */
+  function stubJiraSite() {
+    const authorizations: string[] = [];
+    let issues = 0;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: string, init: RequestInit) => {
+        authorizations.push((init.headers as Record<string, string>)['Authorization']!);
+        const path = new URL(input).pathname;
+        if (path === '/rest/api/3/myself')
+          return new Response(JSON.stringify({ accountId: 'a', displayName: 'A' }));
+        if (path.endsWith('/issuetypes'))
+          return new Response(
+            JSON.stringify({ issueTypes: [{ id: '1', name: 'Task', subtask: false }] }),
+          );
+        if (path === '/rest/api/3/issue')
+          return new Response(JSON.stringify({ id: String(++issues), key: `KAN-${issues}` }), {
+            status: 201,
+          });
+        if (path === '/rest/api/3/search/jql') return new Response(JSON.stringify(searchPage));
+        throw new Error(`unexpected Jira call ${path}`);
+      }),
+    );
+    return authorizations;
+  }
+
+  /** Signs up, connects Jira with its own token, and returns the agent, its CSRF token and user id. */
+  async function connectedUser(t: TestApp, name: string) {
+    const agent = request.agent(t.app.getHttpServer());
+    const signUp = await agent
+      .post('/api/v1/auth/signup')
+      .send({ email: `${name}@identityhub.test`, password: 'demo-password-123' })
+      .expect(201);
+    const csrf = cookies(signUp)['XSRF-TOKEN']!.split(';')[0]!.split('=')[1]!;
+    await agent
+      .put('/api/v1/jira/connection')
+      .set('X-XSRF-TOKEN', csrf)
+      .send({ siteUrl: 'acme', email: `${name}@example.com`, apiToken: `${name}-token` })
+      .expect(200);
+    return { agent, csrf, userId: signUp.body.id as string };
+  }
+
+  function apiKeyFor(t: TestApp, tenantId: string): string {
+    const key = `ihk_${randomBytes(32).toString('base64url')}`;
+    const accountId = `sa-${tenantId}`;
+    t.db
+      .prepare(
+        `INSERT INTO ServiceAccount (id, tenantId, name, scopes) VALUES (?, ?, 'ci', 'findings:create')`,
+      )
+      .run(accountId, tenantId);
+    t.db
+      .prepare(
+        `INSERT INTO ApiKey (id, tenantId, serviceAccountId, prefix, keyHash) VALUES (?, ?, ?, ?, ?)`,
+      )
+      .run(
+        `key-${tenantId}`,
+        tenantId,
+        accountId,
+        key.slice(0, 12),
+        createHash('sha256').update(key).digest('hex'),
+      );
+    return key;
+  }
+
+  describe('creating and listing', () => {
+    let t: TestApp;
+
+    beforeAll(async () => {
+      t = await bootApp();
+    });
+
+    afterAll(async () => {
+      await t.close();
+    });
+
+    afterEach(() => vi.unstubAllGlobals());
+
+    it('creates with an API key (201), replays the same Idempotency-Key (200), refuses another body (409)', async () => {
+      stubJiraSite();
+      const { userId } = await connectedUser(t, 'carla');
+      const key = apiKeyFor(t, userId);
+      const post = (body: object) =>
+        request(t.app.getHttpServer())
+          .post('/api/v1/findings')
+          .set('Authorization', `Bearer ${key}`)
+          .set('Idempotency-Key', 'scan-481-finding-7')
+          .send(body);
+
+      const created = await post(finding).expect(201);
+      expect(created.body).toMatchObject({
+        issueKey: 'KAN-1',
+        issueUrl: 'https://acme.atlassian.net/browse/KAN-1',
+        replayed: false,
+        redactedSecrets: 0,
+      });
+      const replay = await post(finding).expect(200);
+      expect(replay.body).toMatchObject({ issueKey: 'KAN-1', replayed: true });
+      const conflict = await post({ ...finding, severity: 'low' }).expect(409);
+      expect(conflict.body.type).toBe('idempotency-key-reused');
+    });
+
+    it('creates from a session only with the CSRF header, and rejects unknown fields', async () => {
+      stubJiraSite();
+      const { agent, csrf } = await connectedUser(t, 'dora');
+
+      expect((await agent.post('/api/v1/findings').send(finding).expect(403)).body.type).toBe(
+        'csrf-check-failed',
+      );
+      const smuggled = await agent
+        .post('/api/v1/findings')
+        .set('X-XSRF-TOKEN', csrf)
+        .send({ ...finding, tenantId: 'x' })
+        .expect(400);
+      expect(smuggled.body.errors).toEqual([{ field: 'tenantId', message: 'Unknown field' }]);
+      await agent.post('/api/v1/findings').set('X-XSRF-TOKEN', csrf).send(finding).expect(201);
+    });
+
+    it('keeps the list session-only: an API key gets 403', async () => {
+      stubJiraSite();
+      const { userId } = await connectedUser(t, 'erik');
+      const key = apiKeyFor(t, userId);
+      const response = await request(t.app.getHttpServer())
+        .get('/api/v1/findings?projectKey=KAN')
+        .set('Authorization', `Bearer ${key}`)
+        .expect(403);
+      expect(response.body.type).toBe('forbidden');
+    });
+
+    it('shows two users of the same project the same list, each read with their own Jira token', async () => {
+      const authorizations = stubJiraSite();
+      const fiona = await connectedUser(t, 'fiona');
+      const gus = await connectedUser(t, 'gus');
+      authorizations.length = 0;
+
+      const fionaList = await fiona.agent.get('/api/v1/findings?projectKey=kan').expect(200);
+      const gusList = await gus.agent.get('/api/v1/findings?projectKey=KAN').expect(200);
+
+      expect(fionaList.body).toEqual(gusList.body);
+      expect(fionaList.body.items[0]).toMatchObject({
+        issueKey: 'KAN-7',
+        severity: 'high',
+        statusCategory: 'new',
+      });
+      const basic = (name: string) =>
+        `Basic ${Buffer.from(`${name}@example.com:${name}-token`).toString('base64')}`;
+      expect(authorizations).toEqual([basic('fiona'), basic('gus')]);
+    });
+  });
+
+  describe('rate limiting', () => {
+    let t: TestApp;
+
+    beforeAll(async () => {
+      t = await bootApp();
+    });
+
+    afterAll(async () => {
+      await t.close();
+    });
+
+    afterEach(() => vi.unstubAllGlobals());
+
+    it('allows 30 creates a minute per caller, then answers 429', async () => {
+      stubJiraSite();
+      const { userId } = await connectedUser(t, 'hana');
+      const key = apiKeyFor(t, userId);
+      const post = () =>
+        request(t.app.getHttpServer())
+          .post('/api/v1/findings')
+          .set('Authorization', `Bearer ${key}`)
+          .send(finding);
+
+      for (let i = 0; i < 30; i++) {
+        await post().expect(201);
+      }
+      const limited = await post().expect(429);
+      expect(limited.body.type).toBe('rate-limited');
+      expect(Number(limited.headers['retry-after'])).toBeGreaterThan(0);
+    });
+  });
+});

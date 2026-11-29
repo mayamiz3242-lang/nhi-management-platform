@@ -71,6 +71,8 @@ curl -X POST http://localhost:3000/api/v1/findings \
   -d '{"projectKey":"NHI","title":"Stale service account: svc-deploy-prod","severity":"high","identityType":"service_account","identityIdentifier":"svc-deploy-prod","findingType":"stale","platform":"aws","environment":"prod","description":"Last used 143 days ago."}'
 ```
 
+`Idempotency-Key` is optional and scoped per IdentityHub user: two pipelines of the same user that reuse a key will conflict, so build keys from something unique, such as the pipeline run and finding.
+
 Interactive API docs: **http://localhost:3000/api/docs**. Status codes and error types are listed in [TECH_SPEC §6](docs/TECH_SPEC.md#6-rest-api).
 
 ---
@@ -170,6 +172,8 @@ _This section is finalized at submission._ Planned scope cuts so far:
 - OAuth 2.0 (3LO) Jira connection: designed for, not built.
 - Total count in pagination: design in [TECH_SPEC §6.5](docs/TECH_SPEC.md#65-get-findings).
 - Sorting by severity or status; organizations and roles; several Jira sites; projects that require custom fields.
+- Duplicate protection after an unclear failure: if Jira times out or fails with a 5xx while creating a ticket, a retry with the same `Idempotency-Key` can create a second ticket (open issue OI2, [TECH_SPEC §13](docs/TECH_SPEC.md#13-known-limitations)).
+- Expiry and cleanup of idempotency keys: they're kept forever in this PoC, which a real system can't allow. See [TECH_SPEC §13](docs/TECH_SPEC.md#13-known-limitations).
 - Proactive detection of a revoked Jira token: it's noticed when a Jira call fails (clear "Reconnect Jira" message), not on the settings page ahead of time. See [TECH_SPEC §13](docs/TECH_SPEC.md#13-known-limitations).
 - Bonus "NHI Blog Digest": only if time allows.
 - How the design scales: see [TECH_SPEC §12](docs/TECH_SPEC.md#12-scaling-and-evolution).

@@ -12,6 +12,7 @@ export interface ServiceAccountPrincipal {
   kind: 'service_account';
   tenantId: string;
   serviceAccountId: string;
+  serviceAccountName: string;
   apiKeyId: string;
   scopes: string[];
 }
