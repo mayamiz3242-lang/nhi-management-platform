@@ -1,9 +1,5 @@
-// IdentityHub data model. See docs/TECH_SPEC.md → "Data model".
-//
-// Tenancy (decision T1): every tenant-owned row carries `tenantId`. Today a
-// tenant is a single user (tenantId = User.id). Moving to organisations later
-// means pointing tenantId at an Organization instead; queries stay the same
-// because they are all scoped through TenantContext.
+// Every tenant-owned row carries tenantId, which is User.id today. There is deliberately no
+// foreign key to User, so tenantId can later point at an organisation instead (decision T1).
 
 generator client {
   provider     = "prisma-client"
@@ -24,22 +20,19 @@ model User {
   sessions Session[]
 }
 
-/// Server-side session (decision S1). The cookie holds a random token; only its SHA-256 hash is stored here.
 model Session {
-  id         String   @id // sha256(cookie token)
+  id         String   @id // sha256 of the cookie token
   userId     String
   csrfToken  String
   createdAt  DateTime @default(now())
-  lastSeenAt DateTime @default(now())
-  /// Absolute expiry; the idle timeout is checked against lastSeenAt.
-  expiresAt  DateTime
+  lastSeenAt DateTime @default(now()) // the idle timeout is measured from here
+  expiresAt  DateTime // absolute expiry
 
   user User @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   @@index([userId])
 }
 
-/// One Jira Cloud site per tenant (decisions S2, P12). The API token is encrypted with AES-256-GCM.
 model JiraConnection {
   id              String   @id @default(cuid())
   tenantId        String   @unique
@@ -52,23 +45,21 @@ model JiraConnection {
   lastVerifiedAt  DateTime @default(now())
 }
 
-/// A machine identity owned by a tenant, used by scanners and CI pipelines (decision S4).
 model ServiceAccount {
   id        String    @id @default(cuid())
   tenantId  String
   name      String
-  /// Space-separated scopes, e.g. "findings:create".
-  scopes    String
+  scopes    String // space-separated, e.g. "findings:create"
   createdAt DateTime  @default(now())
   revokedAt DateTime?
 
   keys ApiKey[]
 
   @@unique([tenantId, name])
+  @@unique([id, tenantId]) // target of ApiKey's composite foreign key
   @@index([tenantId])
 }
 
-/// An API key of a service account. Only the SHA-256 hash is stored; the plaintext is shown once.
 model ApiKey {
   id               String    @id @default(cuid())
   tenantId         String
@@ -80,27 +71,23 @@ model ApiKey {
   lastUsedAt       DateTime?
   revokedAt        DateTime?
 
-  serviceAccount ServiceAccount @relation(fields: [serviceAccountId], references: [id], onDelete: Cascade)
+  // Composite, so a key can never belong to a different tenant than its service account (decision S4b).
+  serviceAccount ServiceAccount @relation(fields: [serviceAccountId, tenantId], references: [id, tenantId], onDelete: Cascade)
 
   @@index([tenantId])
 }
 
-/// Audit record of every finding the app sends to Jira (decision A4). Also backs Idempotency-Key replays.
 model FindingRecord {
   id             String   @id @default(cuid())
   tenantId       String
-  /// user | service_account | automation
-  source         String
-  /// User id, service account id, or automation name.
-  actorId        String
+  source         String // user | service_account | automation
+  actorId        String // the user id, service account id or automation name
   siteUrl        String
   projectKey     String
-  /// PENDING while the Jira call is in flight, then CREATED or FAILED.
-  status         String
+  status         String // PENDING while the Jira call runs, then CREATED or FAILED
   issueKey       String?
   idempotencyKey String?
-  /// SHA-256 of the normalised request body; a replay with a different body is rejected.
-  requestHash    String
+  requestHash    String // sha256 of the normalised request body; a replay with another body is rejected
   createdAt      DateTime @default(now())
   updatedAt      DateTime @updatedAt
 

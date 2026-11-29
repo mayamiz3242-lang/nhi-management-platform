@@ -1,8 +1,9 @@
 import { config } from 'dotenv';
+import { fileURLToPath } from 'node:url';
 import { defineConfig } from 'prisma/config';
+import { resolveDatabaseUrl } from './src/config/database-url.js';
 
-// Secrets live in the repo-root .env (created by scripts/setup.mjs).
-config({ path: new URL('../../.env', import.meta.url), quiet: true });
+config({ path: fileURLToPath(new URL('../../.env', import.meta.url)), quiet: true });
 
 export default defineConfig({
   schema: 'prisma/schema.prisma',
@@ -11,6 +12,6 @@ export default defineConfig({
     seed: 'tsx prisma/seed.ts',
   },
   datasource: {
-    url: process.env['DATABASE_URL'] ?? 'file:./data/identityhub.db',
+    url: resolveDatabaseUrl(process.env['DATABASE_URL']),
   },
 });

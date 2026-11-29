@@ -122,7 +122,9 @@ docs/                        DECISIONS.md, TECH_SPEC.md
 request
   → helmet (security headers)
   → cookie-parser
+  → JSON body parser          (100 kB limit; no other body formats are parsed)
   → ClsMiddleware             (opens the AsyncLocalStorage context for this request)
+  → JsonOnlyMiddleware        (415 for a body that isn't JSON)
   → ThrottlerGuard            (rate limits, global + stricter on credential endpoints)
   → AuthGuard                 (session or API key → Principal → TenantContext; CSRF check)
   → ValidationPipe            (DTO validation; unknown fields rejected)
@@ -156,7 +158,7 @@ A service account belongs to its owner's tenant. So when an API key creates a fi
 - `TenantContext` stores the principal in **AsyncLocalStorage** (`nestjs-cls`). Concurrent requests can't see each other's principal.
 - Every tenant-owned table has a **repository** (`ServiceAccountRepository`, `JiraConnectionRepository`, `FindingRecordRepository`). Repositories read `tenantId` from `TenantContext` inside every query. Services and controllers never handle `tenantId`, so scoping can't be forgotten or spoofed through a request body.
 - **Lookups by id always include `tenantId`.** Another tenant's id therefore returns **404**, not 403, so we don't confirm the record exists.
-- **Exactly one lookup is deliberately cross-tenant:** finding an API key by its hash during authentication. No tenant is known yet at that point, and the 256-bit key itself identifies the tenant.
+- **Authentication lookups are deliberately cross-tenant:** finding a session by its token hash, a user by email at login, and an API key by its hash. No tenant is known yet at that point; the credential itself identifies it. Everything after authentication is tenant-scoped.
 
 ### 3.4 Moving to organizations later
 
@@ -193,7 +195,7 @@ Queries, guards and repositories stay the same. Org-level sharing rules (e.g. a 
 
 - **Cookie `ih_session`:** 256-bit random token. `HttpOnly`, `SameSite=Lax`, `Path=/`, and `Secure` when `NODE_ENV=production` (S1a).
 - **Database row `Session`:** `id = sha256(token)`, `userId`, `csrfToken`, `lastSeenAt`, `expiresAt`.
-- **Lifetimes:** 12 h absolute, 1 h idle. `lastSeenAt` is updated at most once a minute. Expired rows are deleted when they're next seen.
+- **Lifetimes:** 12 h absolute, 1 h idle. `lastSeenAt` is updated at most once a minute. Expired rows are deleted when they're next seen, and every login also deletes all expired or idle sessions.
 - **Logout** deletes the row, so the session ends immediately, and clears both cookies.
 - **Multiple sessions per user** (several tabs, devices) are allowed.
 
@@ -217,7 +219,10 @@ Queries, guards and repositories stay the same. Org-level sharing rules (e.g. a 
 - **Stored:** `sha256(key)` plus a non-secret display prefix (`ihk_` + 8 characters). The plaintext is returned **once**, at creation.
 - **Metadata:** `createdAt`, optional `expiresAt` (1–365 days), `lastUsedAt`, `revokedAt`.
 - **Rotation:** add a new key, switch the pipeline to it, revoke the old key. Revoking a service account revokes all its keys.
-- **Scope:** only `findings:create` exists. Routes opt in to API keys with `@AllowApiKey(scope)`; any other route rejects a key with 403.
+- **Scope:** only `findings:create` exists. Routes opt in to API keys with `@AllowApiKey(scope)`.
+- **Check order (S4c):** the key is checked first, so an unknown, revoked or expired key is always `401`, and a valid key is `403` on a route that doesn't accept keys or when it lacks the scope. The `Bearer` scheme is matched case-insensitively (RFC 7235). A request with an `Authorization` header never falls back to the session cookie.
+- **Tenant integrity (S4b):** `ApiKey` references its service account through a composite foreign key `(serviceAccountId, tenantId)`, so a key can't belong to a different tenant than its account. The principal's tenant is read from the service account.
+- **`lastUsedAt`** is refreshed at most once a minute.
 - **Known limitation:** the key uses its owner's Jira connection. If the owner disconnects Jira, calls fail with `409 jira-not-connected`.
 
 ### 4.6 Secret redaction (S5)
@@ -249,7 +254,7 @@ Applied on the server to `title`, `identityIdentifier` and `description`, for UI
   - global: 100 requests/min/IP;
   - credential endpoints: 10/min/IP;
   - `POST /findings`: 30/min per principal.
-- **Request body limit:** 100 kB.
+- **Request bodies (S6c):** JSON only, up to 100 kB. A body with any other content type gets `415 unsupported-media-type`. Because HTML forms can't send JSON, a malicious page can't submit our login form cross-site (login CSRF).
 
 ---
 
@@ -269,7 +274,7 @@ erDiagram
   Session { string id PK "sha256(token)"; string userId FK; string csrfToken; datetime lastSeenAt; datetime expiresAt }
   JiraConnection { string id PK; string tenantId UK; string siteUrl; string email; string tokenCiphertext; string jiraAccountId; string jiraDisplayName; datetime lastVerifiedAt }
   ServiceAccount { string id PK; string tenantId; string name "unique per tenant"; string scopes; datetime revokedAt }
-  ApiKey { string id PK; string tenantId; string serviceAccountId FK; string prefix; string keyHash UK; datetime expiresAt; datetime lastUsedAt; datetime revokedAt }
+  ApiKey { string id PK; string tenantId FK "composite FK with serviceAccountId"; string serviceAccountId FK; string prefix; string keyHash UK; datetime expiresAt; datetime lastUsedAt; datetime revokedAt }
   FindingRecord { string id PK; string tenantId; string source; string actorId; string siteUrl; string projectKey; string status; string issueKey; string idempotencyKey "unique per tenant"; string requestHash }
 ```
 
@@ -628,18 +633,22 @@ When Jira isn't connected, the Findings page shows a call to action: "Connect Ji
 
 Unit tests (Vitest in both apps) focus on the places where a bug would be a security or correctness problem:
 
-| Area                           | What's tested                                                                                                                                                                                                  |
-| ------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Tenancy                        | Repositories scope every query by the current tenant. Another tenant's service account → 404. No principal → error                                                                                             |
-| AuthGuard                      | Public routes; missing, expired or idle session → 401; CSRF missing or mismatched → 403; API key on a route without `@AllowApiKey` → 403; missing, invalid, revoked or expired key, or missing scope → 401/403 |
-| Sessions                       | Token hashed at rest; idle and absolute expiry; logout removes the row                                                                                                                                         |
-| Crypto                         | Encrypt/decrypt round trip; tampered ciphertext rejected                                                                                                                                                       |
-| Jira error mapping             | Every row of §7.5                                                                                                                                                                                              |
-| ADF builder                    | Table rows, optional fields left out, user text as plain text nodes                                                                                                                                            |
-| Redaction                      | Each pattern in §4.6; text without secrets left unchanged; count is correct                                                                                                                                    |
-| Validation                     | Unknown fields rejected (`tenantId`); limits enforced                                                                                                                                                          |
-| Idempotency                    | Replay, different-body conflict, in-progress conflict, retry after FAILED                                                                                                                                      |
-| Frontend `RecentFindingsStore` | Loading → ready; empty; error with no rows; error with rows → stale; out-of-order responses ignored; pagination token stack                                                                                    |
+| Area                           | What's tested                                                                                                                                                                                                                                        |
+| ------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Tenancy                        | Repositories scope every query by the current tenant. Another tenant's service account → 404. No principal → error                                                                                                                                   |
+| AuthGuard                      | Public routes; missing, expired or idle session → 401; CSRF missing or mismatched → 403; bad key → 401 (even with a valid session cookie, no fallback); valid key on a route without `@AllowApiKey` or without the scope → 403; `bearer` in any case |
+| API key authenticator          | Wrong prefix, unknown, revoked, revoked service account, expired → rejected; valid key → principal with the service account's tenant; `lastUsedAt` refreshed at most once a minute                                                                   |
+| Sessions                       | Token hashed at rest; idle and absolute expiry; logout removes the row; expired and idle sessions cleaned up when a session starts                                                                                                                   |
+| Crypto                         | Encrypt/decrypt round trip; tampered ciphertext rejected; wrong key rejected                                                                                                                                                                         |
+| Tenant context                 | Concurrent requests never see each other's principal                                                                                                                                                                                                 |
+| Jira error mapping             | Every row of §7.5                                                                                                                                                                                                                                    |
+| ADF builder                    | Table rows, optional fields left out, user text as plain text nodes                                                                                                                                                                                  |
+| Redaction                      | Each pattern in §4.6; text without secrets left unchanged; count is correct                                                                                                                                                                          |
+| Validation                     | Unknown fields rejected (`tenantId` → "Unknown field"); limits enforced with readable messages                                                                                                                                                       |
+| Idempotency                    | Replay, different-body conflict, in-progress conflict, retry after FAILED                                                                                                                                                                            |
+| Frontend `RecentFindingsStore` | Loading → ready; empty; error with no rows; error with rows → stale; out-of-order responses ignored; pagination token stack                                                                                                                          |
+
+One **HTTP-level test** (`app.http.spec.ts`, supertest) boots the real app, with the same `configureApp` setup as `main.ts`, against a temporary SQLite file with the migrations applied. It covers cookies and their flags, `me` before and after logout, identical login failures, unknown fields, 413, malformed JSON, 415, unknown routes, API keys on a session-only route (403 / 401) and login rate limiting. It is not a browser end-to-end test.
 
 Manual end-to-end checks against a real Jira Cloud site are listed in the README.
 
