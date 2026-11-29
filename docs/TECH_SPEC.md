@@ -1,0 +1,681 @@
+# IdentityHub – NHI → Jira · Technical Specification
+
+> Companion to [`DECISIONS.md`](DECISIONS.md). That document says **what** was decided and **why**; this one says **how** the system works. Decision IDs (e.g. `S1`, `T1`) link the two.
+>
+> Status: design baseline, written before implementation. Sections are updated if implementation forces a change, and every such change also gets a row in the decision log.
+
+## Contents
+
+1. [Overview](#1-overview)
+2. [Architecture](#2-architecture)
+3. [Tenancy and identity](#3-tenancy-and-identity)
+4. [Security model](#4-security-model)
+5. [Data model](#5-data-model)
+6. [REST API](#6-rest-api)
+7. [Jira integration](#7-jira-integration)
+8. [Key flows](#8-key-flows)
+9. [Frontend](#9-frontend)
+10. [Configuration and running](#10-configuration-and-running)
+11. [Testing strategy](#11-testing-strategy)
+12. [Scaling and evolution](#12-scaling-and-evolution)
+13. [Known limitations](#13-known-limitations)
+14. [Bonus: NHI Blog Digest (deferred)](#14-bonus-nhi-blog-digest-deferred)
+
+---
+
+## 1. Overview
+
+IdentityHub users discover problems with non-human identities (stale service accounts, overprivileged keys, expiring credentials). This PoC lets them report each problem ("finding") to their Jira workspace:
+
+- **From the UI:** log in, connect Jira, pick a project, fill in a finding form, and see the project's recent findings.
+- **From machines:** scanners and CI/CD pipelines call `POST /api/v1/findings` with an API key.
+
+### Goals
+
+- Correct isolation between users ("no data interference", R3).
+- Credentials handled the way a security product should handle them.
+- Clear behavior in every state, not only on success (loading, empty, error, stale).
+- Runs with one command and no external infrastructure.
+
+### Non-goals (PoC)
+
+- Organizations, roles and invites (T1).
+- OAuth 2.0 (3LO) for Jira: designed for, not built (S2).
+- Jira Server / Data Center (P10). Several Jira sites per user (P12).
+- Password reset, email verification, MFA (P7).
+- Projects that require extra custom fields on create (P11).
+
+---
+
+## 2. Architecture
+
+### 2.1 Components
+
+```mermaid
+flowchart LR
+  subgraph Browser
+    SPA[Angular SPA<br/>apps/web]
+  end
+  subgraph CI[Scanners / CI pipelines]
+    BOT[HTTP client<br/>+ API key]
+  end
+  subgraph Server[Node process, one origin]
+    STATIC[Static files<br/>built SPA]
+    API[NestJS API<br/>/api/v1]
+    DB[(SQLite<br/>Prisma)]
+  end
+  JIRA[Jira Cloud<br/>REST API v3]
+
+  SPA -- "cookie session + CSRF header" --> API
+  BOT -- "Authorization: Bearer ihk_…" --> API
+  SPA -. loads .-> STATIC
+  API --> DB
+  API -- "user's own Jira token" --> JIRA
+```
+
+- **The SPA never talks to Jira.** The backend is a backend-for-frontend that owns every credential and every Jira call (A2).
+- **The UI and the API are separate apps** that share only a contracts package (`packages/shared`: types, enums, validation limits). No runtime logic is shared.
+
+### 2.2 Runtime topology (A7)
+
+| Mode                 | Command       | Processes                                                                                                  |
+| -------------------- | ------------- | ---------------------------------------------------------------------------------------------------------- |
+| Reviewer / prod-like | `npm start`   | One Node process. Nest serves the built SPA and `/api/v1` on port 3000                                     |
+| Development          | `npm run dev` | Angular dev server (`:4200`, proxies `/api` → `:3000`) + Nest in watch mode + shared package in watch mode |
+
+Serving everything from one origin means no CORS configuration and simple `SameSite` cookies.
+
+### 2.3 Repository layout (A1)
+
+```
+apps/
+  api/                       NestJS backend
+    prisma/                  schema, migrations, seed
+    src/
+      config/                typed env loading (fail fast)
+      common/                Problem Details exception + filter, validation pipe
+      crypto/                AES-256-GCM, SHA-256, random tokens
+      prisma/                Prisma client wrapper
+      tenancy/               Principal types, TenantContext (AsyncLocalStorage)
+      auth/                  sign-up/login/logout, sessions, CSRF, global AuthGuard
+      jira/                  credential providers, JiraClient, error mapping, ADF builder,
+                             connection + projects endpoints
+      findings/              create + list findings, secret redaction, idempotency/audit
+      service-accounts/      machine identities, API keys, key authentication
+  web/                       Angular SPA
+    src/app/
+      core/                  HTTP interceptors, auth store, route guards, error mapping
+      features/auth/         login, sign-up pages
+      features/jira/         connect / status / disconnect
+      features/findings/     project picker, finding form, recent tickets table + store
+      features/service-accounts/  list, create (key shown once), revoke
+      shared/ui/             severity badge, status pill, skeleton rows, relative-time pipe
+packages/
+  shared/                    enums, request/response types, validation limits
+scripts/setup.mjs            creates .env, runs migrations and seed (idempotent)
+docs/                        DECISIONS.md, TECH_SPEC.md
+```
+
+### 2.4 Backend request pipeline
+
+```
+request
+  → helmet (security headers)
+  → cookie-parser
+  → ClsMiddleware             (opens the AsyncLocalStorage context for this request)
+  → ThrottlerGuard            (rate limits, global + stricter on credential endpoints)
+  → AuthGuard                 (session or API key → Principal → TenantContext; CSRF check)
+  → ValidationPipe            (DTO validation; unknown fields rejected)
+  → controller → service → tenant-scoped repository / JiraClient
+  → ProblemDetailsFilter      (every error rendered as application/problem+json)
+```
+
+---
+
+## 3. Tenancy and identity
+
+### 3.1 Model (T1)
+
+- **A tenant is a user.** Every row we own has a `tenantId` column, which equals the user's id today.
+- **Data shared between users lives in Jira, not in our database.** When several users connect to the same Jira project, each sees all of the app's findings in it (P5/P6). Jira's own permissions decide visibility, because every Jira call uses the requesting user's own credentials.
+- **Our database holds only private, per-tenant data:** sessions, encrypted Jira credentials, service accounts and API keys, and the finding audit log.
+
+### 3.2 Principal
+
+The AuthGuard turns every authenticated request into exactly one `Principal`:
+
+| Kind              | Comes from                    | Carries                                                            |
+| ----------------- | ----------------------------- | ------------------------------------------------------------------ |
+| `user`            | Session cookie                | `tenantId`, `userId`, `email`, `sessionId`                         |
+| `service_account` | `Authorization: Bearer ihk_…` | `tenantId` (the owner's), `serviceAccountId`, `apiKeyId`, `scopes` |
+
+A service account belongs to its owner's tenant. So when an API key creates a finding, the owner's Jira connection is used (S4).
+
+### 3.3 Centralized scoping
+
+- `TenantContext` stores the principal in **AsyncLocalStorage** (`nestjs-cls`). Concurrent requests can't see each other's principal.
+- Every tenant-owned table has a **repository** (`ServiceAccountRepository`, `JiraConnectionRepository`, `FindingRecordRepository`). Repositories read `tenantId` from `TenantContext` inside every query. Services and controllers never handle `tenantId`, so scoping can't be forgotten or spoofed through a request body.
+- **Lookups by id always include `tenantId`.** Another tenant's id therefore returns **404**, not 403, so we don't confirm the record exists.
+- **Exactly one lookup is deliberately cross-tenant:** finding an API key by its hash during authentication. No tenant is known yet at that point, and the 256-bit key itself identifies the tenant.
+
+### 3.4 Moving to organizations later
+
+1. Add `Organization` and `User.orgId`.
+2. Make `TenantContext` resolve `tenantId = user.orgId`.
+3. Backfill one organization per existing user and rewrite `tenantId` values.
+
+Queries, guards and repositories stay the same. Org-level sharing rules (e.g. a shared service account) are new features layered on top.
+
+---
+
+## 4. Security model
+
+### 4.1 Threats and mitigations
+
+| Threat                                               | Mitigation                                                                                                                            | Decision |
+| ---------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------- | -------- |
+| Session theft through XSS                            | Session id in an `HttpOnly` cookie that JavaScript can't read. CSP via helmet                                                         | S1, S6   |
+| CSRF                                                 | `SameSite=Lax` + double-submit token checked against the server-side session on every state-changing request                          | S1       |
+| Session fixation                                     | A new session id is issued on every login, and any previous one is deleted                                                            | S1       |
+| Stolen DB → usable sessions or keys                  | Only SHA-256 hashes of session tokens and API keys are stored                                                                         | S1, S4   |
+| Stolen DB → Jira access                              | Jira tokens encrypted with AES-256-GCM. The key lives outside the DB (env var; KMS in production)                                     | S3       |
+| Password guessing                                    | argon2id hashes, 10 attempts/min/IP on credential endpoints, the same response and similar timing for unknown email vs wrong password | S1b, S6  |
+| Cross-tenant reads/writes (IDOR)                     | Tenant-scoped repositories; every lookup by id includes `tenantId`                                                                    | T1       |
+| Mass assignment (`tenantId` in a body)               | Global ValidationPipe with `whitelist` + `forbidNonWhitelisted`                                                                       | S6       |
+| One user's request running with another's Jira token | A `JiraClient` is built per call from the caller's credentials. No singleton, no shared cache                                         | T2.1     |
+| SSRF through the Jira site URL                       | Site URL must match `https://<name>.atlassian.net`. Fetches don't follow redirects                                                    | §7.1     |
+| JQL injection through the project key                | Key must match `^[A-Z][A-Z0-9_]{1,9}$` before going into JQL, and is quoted                                                           | §7.4     |
+| Secrets pasted into findings, spreading through Jira | Server-side redaction of known secret patterns in every text field, before anything is sent                                           | S5       |
+| Abuse of the public API                              | Scoped, revocable, expiring keys. Rate limiting. Idempotency keys stop duplicates from retries                                        | S4, S6   |
+| Leaking internals in errors                          | Unknown errors become a generic 500 Problem Details. The stack trace goes to the server log only                                      | A9       |
+
+### 4.2 Sessions (S1)
+
+- **Cookie `ih_session`:** 256-bit random token. `HttpOnly`, `SameSite=Lax`, `Path=/`, and `Secure` when `NODE_ENV=production` (S1a).
+- **Database row `Session`:** `id = sha256(token)`, `userId`, `csrfToken`, `lastSeenAt`, `expiresAt`.
+- **Lifetimes:** 12 h absolute, 1 h idle. `lastSeenAt` is updated at most once a minute. Expired rows are deleted when they're next seen.
+- **Logout** deletes the row, so the session ends immediately, and clears both cookies.
+- **Multiple sessions per user** (several tabs, devices) are allowed.
+
+### 4.3 CSRF
+
+- **Cookie `XSRF-TOKEN`:** readable by JavaScript, holds the session's `csrfToken`. Set at login and sign-up.
+- **Angular** automatically copies it into the `X-XSRF-TOKEN` header on state-changing requests. This is the default `HttpClient` XSRF support.
+- **AuthGuard** compares the header to the session's stored `csrfToken` in constant time on every non-GET/HEAD/OPTIONS request authenticated by cookie.
+- **API-key requests are exempt.** Browsers never attach `Authorization` headers on their own, so these requests can't be forged cross-site.
+
+### 4.4 Jira credentials (S2, S3)
+
+- **Collected once:** the user enters site URL, account email and API token. They're verified with `GET /rest/api/3/myself` before being stored.
+- **Stored** as `v1.<iv>.<authTag>.<ciphertext>`: AES-256-GCM with a random 96-bit IV per value. The GCM auth tag detects tampering.
+- **Never returned** to the browser. The status endpoint returns only the site, email, Jira display name and last verification time.
+- **Disconnect** deletes the row.
+
+### 4.5 API keys (S4)
+
+- **Format:** `ihk_` + 43 base64url characters (256 bits of randomness). The `ihk_` prefix makes leaked keys easy for secret scanners to recognize.
+- **Stored:** `sha256(key)` plus a non-secret display prefix (`ihk_` + 8 characters). The plaintext is returned **once**, at creation.
+- **Metadata:** `createdAt`, optional `expiresAt` (1–365 days), `lastUsedAt`, `revokedAt`.
+- **Rotation:** add a new key, switch the pipeline to it, revoke the old key. Revoking a service account revokes all its keys.
+- **Scope:** only `findings:create` exists. Routes opt in to API keys with `@AllowApiKey(scope)`; any other route rejects a key with 403.
+- **Known limitation:** the key uses its owner's Jira connection. If the owner disconnects Jira, calls fail with `409 jira-not-connected`.
+
+### 4.6 Secret redaction (S5)
+
+Applied on the server to `title`, `identityIdentifier` and `description`, for UI and API callers alike, before anything is stored or sent to Jira:
+
+| Pattern                   | Example                           | Becomes                              |
+| ------------------------- | --------------------------------- | ------------------------------------ |
+| AWS access key id         | `AKIAIOSFODNN7EXAMPLE`            | `AKIA…MPLE`                          |
+| AWS secret key assignment | `aws_secret_access_key = wJalr…`  | `aws_secret_access_key = [REDACTED]` |
+| GitHub tokens             | `ghp_…`, `github_pat_…`           | `ghp_…xxxx`                          |
+| Slack tokens              | `xoxb-…`                          | `xoxb…xxxx`                          |
+| Google API keys           | `AIza…`                           | `AIza…xxxx`                          |
+| Atlassian API tokens      | `ATATT…`                          | `ATAT…xxxx`                          |
+| IdentityHub API keys      | `ihk_…`                           | `ihk_…xxxx`                          |
+| JWTs                      | `eyJ….eyJ….sig`                   | `eyJh…xxxx`                          |
+| PEM private keys          | `-----BEGIN … PRIVATE KEY----- …` | `[REDACTED PRIVATE KEY]`             |
+
+- The response includes `redactedSecrets: <count>`, so the UI can say "We masked 1 secret before sending this to Jira" (see §6.4).
+- Redaction is pattern-based, so it reduces the risk but can't remove it. The form also tells users not to paste secrets.
+
+### 4.7 HTTP hardening (S6)
+
+- **helmet** with a Content-Security-Policy:
+  - `default-src 'self'`;
+  - `style-src 'self' 'unsafe-inline'`, because Angular and Material inject inline styles;
+  - no inline scripts.
+- **@nestjs/throttler:**
+  - global: 100 requests/min/IP;
+  - credential endpoints: 10/min/IP;
+  - `POST /findings`: 30/min per principal.
+- **Request body limit:** 100 kB.
+
+---
+
+## 5. Data model
+
+SQLite through Prisma 7 (A3, K1c). Schema: `apps/api/prisma/schema.prisma`.
+
+```mermaid
+erDiagram
+  User ||--o{ Session : has
+  User ||--o| JiraConnection : "tenantId = user.id"
+  User ||--o{ ServiceAccount : "tenantId = user.id"
+  ServiceAccount ||--o{ ApiKey : has
+  User ||--o{ FindingRecord : "tenantId = user.id"
+
+  User { string id PK; string email UK; string passwordHash; datetime createdAt }
+  Session { string id PK "sha256(token)"; string userId FK; string csrfToken; datetime lastSeenAt; datetime expiresAt }
+  JiraConnection { string id PK; string tenantId UK; string siteUrl; string email; string tokenCiphertext; string jiraAccountId; string jiraDisplayName; datetime lastVerifiedAt }
+  ServiceAccount { string id PK; string tenantId; string name "unique per tenant"; string scopes; datetime revokedAt }
+  ApiKey { string id PK; string tenantId; string serviceAccountId FK; string prefix; string keyHash UK; datetime expiresAt; datetime lastUsedAt; datetime revokedAt }
+  FindingRecord { string id PK; string tenantId; string source; string actorId; string siteUrl; string projectKey; string status; string issueKey; string idempotencyKey "unique per tenant"; string requestHash }
+```
+
+**`FindingRecord`** is our audit log of findings sent to Jira (A4):
+
+- **What it records:** who created each finding (`source`: `user`, `service_account` or `automation`, plus `actorId`). Jira itself shows the connection owner as reporter.
+- **It also backs `Idempotency-Key` replays.**
+- **Status lifecycle:** `PENDING` → `CREATED` or `FAILED`.
+- **It does not drive the recent list.** Jira does (§7.4).
+
+---
+
+## 6. REST API
+
+### 6.1 Conventions
+
+- **Base path** `/api/v1` (A8). JSON request and response bodies.
+- **Interactive OpenAPI docs** at `/api/docs`.
+- **Errors** are `application/problem+json` (A9):
+  ```json
+  {
+    "type": "validation-failed",
+    "title": "Some fields are invalid",
+    "status": 400,
+    "detail": "Fix the highlighted fields and try again.",
+    "errors": [
+      { "field": "title", "message": "title must be shorter than or equal to 255 characters" }
+    ]
+  }
+  ```
+  `type` is a stable code that clients branch on. `title` and `detail` are written for people.
+- **Authentication:**
+  - **Session:** cookie, plus `X-XSRF-TOKEN` on state-changing requests.
+  - **API key:** `Authorization: Bearer ihk_…`, only where noted.
+
+### 6.2 Endpoints
+
+| Method & path                                          | Auth                                       | Description                                                                                |
+| ------------------------------------------------------ | ------------------------------------------ | ------------------------------------------------------------------------------------------ |
+| `POST /auth/signup`                                    | public                                     | `{email, password}` → `201 CurrentUser`. Sets the session and XSRF cookies                 |
+| `POST /auth/login`                                     | public                                     | `{email, password}` → `200 CurrentUser`. Sets the cookies                                  |
+| `POST /auth/logout`                                    | public                                     | `204`. Deletes the session, clears the cookies                                             |
+| `GET /auth/me`                                         | session                                    | `200 CurrentUser`, or `401`                                                                |
+| `GET /jira/connection`                                 | session                                    | `200 JiraConnectionStatus` (`connected: false` when none)                                  |
+| `PUT /jira/connection`                                 | session                                    | `{siteUrl, email, apiToken}` → verified with Jira → `200 JiraConnectionStatus`             |
+| `DELETE /jira/connection`                              | session                                    | `204`                                                                                      |
+| `GET /jira/projects?query=`                            | session                                    | `200 JiraProject[]`: projects the user can create issues in (max 50)                       |
+| `GET /jira/projects/:key`                              | session                                    | `200 JiraProject`. Validates a typed project key (R5)                                      |
+| `POST /findings`                                       | session **or** API key (`findings:create`) | Creates a finding ticket. Optional `Idempotency-Key` header                                |
+| `GET /findings?projectKey=&pageToken=&order=desc\|asc` | session                                    | `200 FindingTicketPage`: app findings in the project, 10 per page                          |
+| `GET /service-accounts`                                | session                                    | `200 ServiceAccount[]` (active accounts, including revoked keys for history)               |
+| `POST /service-accounts`                               | session                                    | `{name, expiresInDays?}` → `201 CreatedApiKey` (account + first key, plaintext shown once) |
+| `DELETE /service-accounts/:id`                         | session                                    | `204`. Revokes the account and all its keys                                                |
+| `POST /service-accounts/:id/keys`                      | session                                    | `{expiresInDays?}` → `201 CreatedApiKey`                                                   |
+| `DELETE /service-accounts/:id/keys/:keyId`             | session                                    | `204`. Revokes one key                                                                     |
+
+### 6.3 `POST /findings` request
+
+| Field                | Type                                                                              | Required | Rules                                                |
+| -------------------- | --------------------------------------------------------------------------------- | -------- | ---------------------------------------------------- |
+| `projectKey`         | string                                                                            | ✓        | `^[A-Z][A-Z0-9_]{1,9}$`                              |
+| `title`              | string                                                                            | ✓        | 1–255 characters (Jira summary limit)                |
+| `severity`           | `critical \| high \| medium \| low`                                               | ✓        |                                                      |
+| `identityType`       | `service_account \| access_key \| service_principal \| token \| other`            | ✓        |                                                      |
+| `identityIdentifier` | string                                                                            | ✓        | 1–200 characters. Redacted if it looks like a secret |
+| `findingType`        | `stale \| overprivileged \| expiring \| unrotated \| leaked \| orphaned \| other` | ✓        |                                                      |
+| `platform`           | `aws \| gcp \| azure \| github \| other`                                          |          |                                                      |
+| `environment`        | `prod \| staging \| dev`                                                          |          |                                                      |
+| `description`        | string                                                                            |          | ≤ 10,000 characters, free-text notes                 |
+
+Example (CI pipeline):
+
+```bash
+curl -X POST http://localhost:3000/api/v1/findings \
+  -H "Authorization: Bearer $IDENTITYHUB_API_KEY" \
+  -H "Idempotency-Key: scan-2026-11-29-run-481-finding-7" \
+  -H "Content-Type: application/json" \
+  -d '{"projectKey":"NHI","title":"Stale service account: svc-deploy-prod","severity":"high",
+       "identityType":"service_account","identityIdentifier":"svc-deploy-prod",
+       "findingType":"stale","platform":"aws","environment":"prod",
+       "description":"Last used 143 days ago. Owner unknown."}'
+```
+
+### 6.4 `POST /findings` responses
+
+| Status | `type`                                               | When                                                                                              |
+| ------ | ---------------------------------------------------- | ------------------------------------------------------------------------------------------------- |
+| `201`  | —                                                    | Created. `{issueKey, issueUrl, projectKey, replayed: false, redactedSecrets}`                     |
+| `200`  | —                                                    | Replay of an earlier request with the same `Idempotency-Key` and the same body (`replayed: true`) |
+| `400`  | `validation-failed`                                  | Invalid or unknown fields (`errors[]` per field)                                                  |
+| `401`  | `unauthenticated` / `invalid-api-key`                | No session; or the key is missing, unknown, revoked or expired                                    |
+| `403`  | `forbidden` / `csrf-check-failed` / `jira-forbidden` | Key lacks the scope; CSRF mismatch; no Jira permission to create in this project                  |
+| `404`  | `jira-project-not-found`                             | Project doesn't exist or isn't visible to the connection                                          |
+| `409`  | `jira-not-connected`                                 | The user (or the key's owner) has no Jira connection                                              |
+| `409`  | `idempotency-key-reused`                             | Same key, different body                                                                          |
+| `409`  | `idempotency-in-progress`                            | Same key, the first request is still running                                                      |
+| `422`  | `jira-required-fields`                               | The project requires custom fields this app doesn't fill (listed in `errors[]`) (P11)             |
+| `424`  | `jira-auth-failed`                                   | Jira rejected the stored token (revoked or expired). The user must reconnect                      |
+| `429`  | `rate-limited` / `jira-rate-limited`                 | Our limit or Jira's. `Retry-After` is forwarded when Jira sends it                                |
+| `502`  | `jira-unavailable`                                   | Jira returned 5xx or couldn't be reached                                                          |
+| `504`  | `jira-timeout`                                       | Jira didn't answer within 10 s                                                                    |
+
+- **Why 424 and not 401 for a revoked Jira token:** 401 means _our_ authentication failed, and the SPA reacts to 401 by sending the user to the login page. A broken Jira token is a failed dependency, not a broken session.
+- **`redactedSecrets` is a design addition** made while writing this spec. It's logged as decision S5a.
+
+### 6.5 `GET /findings`
+
+- **Parameters:**
+  - `projectKey` (required);
+  - `pageToken` (from the previous page's `nextPageToken`);
+  - `order` (`desc` by default; sorting is by Created only, P3-sort).
+- **Response:** `{ items: FindingTicket[], nextPageToken? }`. Each `FindingTicket` has `{issueKey, title, severity?, status, statusCategory, createdAt, url}`.
+- **No total count** (P3, deferred). Planned implementation: `POST /rest/api/3/search/approximate-count` with the same JQL, run in parallel with the page fetch and shown as "≈ N". A failure there is ignored.
+
+---
+
+## 7. Jira integration
+
+### 7.1 Credentials and client (S2)
+
+```ts
+interface JiraCredentialProvider {
+  readonly siteUrl: string; // for browse links
+  readonly apiBaseUrl: string; // for REST calls
+  authorizationHeader(): Promise<string>;
+}
+```
+
+- **`ApiTokenCredentialProvider`** (built): `Basic base64(email:token)`. `apiBaseUrl = siteUrl`.
+- **`OAuthCredentialProvider`** (future):
+  - `apiBaseUrl = https://api.atlassian.com/ex/jira/{cloudId}`, Bearer access token.
+  - Refreshes with a per-connection single-flight lock, because refresh tokens rotate (T2.3).
+  - Nothing else changes.
+
+**`JiraClient`** is created per call from the provider:
+
+- fetch with a 10 s timeout;
+- `redirect: 'error'`, so we never follow a redirect off the validated host;
+- every non-2xx answer becomes a `JiraError(status, body, retryAfter)`.
+
+**Site URL validation:**
+
+- Trim it, lowercase it and strip any trailing slash.
+- It must then match `^https://[a-z0-9][a-z0-9-]{0,61}\.atlassian\.net$`. Anything else is rejected before any request is made.
+
+### 7.2 Jira endpoints used (J1)
+
+| Purpose                | Endpoint                                                                         |
+| ---------------------- | -------------------------------------------------------------------------------- |
+| Verify credentials     | `GET /rest/api/3/myself`                                                         |
+| Project picker         | `GET /rest/api/3/project/search?action=create&query=&orderBy=name&maxResults=50` |
+| Validate a typed key   | `GET /rest/api/3/project/{key}`                                                  |
+| Pick the issue type    | `GET /rest/api/3/issue/createmeta/{key}/issuetypes`                              |
+| Create the issue       | `POST /rest/api/3/issue`                                                         |
+| Recent findings        | `POST /rest/api/3/search/jql` (enhanced search, token paging)                    |
+| Total count (deferred) | `POST /rest/api/3/search/approximate-count`                                      |
+
+### 7.3 The issue we create (P1/P2, J2)
+
+```jsonc
+{
+  "fields": {
+    "project": { "key": "NHI" },
+    "issuetype": { "id": "<Task, or the first non-subtask type>" },
+    "summary": "Stale service account: svc-deploy-prod",
+    "labels": ["identityhub", "severity-high"],
+    "description": { "type": "doc", "version": 1, "content": [/* ADF, below */] },
+  },
+}
+```
+
+- **Issue type (P11):** `Task` if the project has it, otherwise the first issue type with `subtask: false`.
+- **Labels:**
+  - `identityhub` marks every app-created issue (A4);
+  - `severity-<level>` carries severity (P1/P2), because Jira labels can't contain spaces.
+- **Description (ADF):**
+  1. A paragraph: "Reported via IdentityHub by _\<source\>_".
+  2. A **"Finding details"** table: Severity, Finding type, Identity type, Identity, Platform, Environment, Source. Rows for missing optional fields are left out.
+  3. A **"Notes"** heading with the free-text description, one paragraph per blank-line-separated block (only if a description was given).
+
+  All text goes into ADF text nodes, so nothing the user types is interpreted as markup.
+
+### 7.4 Finding the app's findings (A4, P3)
+
+```
+project = "<KEY>" AND labels = "identityhub" ORDER BY created DESC
+```
+
+- **The project key is checked against `PROJECT_KEY_PATTERN` before it's inserted**, so JQL injection isn't possible.
+- **Query parameters:** `maxResults: 10`; fields `summary, created, status, labels`; `nextPageToken` passed through.
+- **Severity** is parsed back from the `severity-*` label. If someone removed the label in Jira, severity is `undefined` and the UI shows "—".
+- **Status:** `status.name` plus `statusCategory.key` (`new` / `indeterminate` / `done`), which colors the pill.
+- **Runs with the requesting user's own credentials.** Jira's permissions decide what each user sees. Nothing is cached on the server.
+
+### 7.5 Mapping Jira errors (A9, J3, J4)
+
+| Jira result                                   | Our response                                                                                                       |
+| --------------------------------------------- | ------------------------------------------------------------------------------------------------------------------ |
+| 401                                           | `424 jira-auth-failed`: "Jira rejected your saved API token. It may have been revoked or expired. Reconnect Jira." |
+| 403                                           | `403 jira-forbidden`: "Your Jira account doesn't have permission to do this in project X."                         |
+| 404 (project / createmeta)                    | `404 jira-project-not-found`                                                                                       |
+| 400 with `errors` naming fields we don't send | `422 jira-required-fields`, listing Jira's messages                                                                |
+| 400, other                                    | `400 jira-rejected`, with Jira's messages in `detail`                                                              |
+| 429                                           | `429 jira-rate-limited`, `Retry-After` forwarded                                                                   |
+| 5xx / network failure                         | `502 jira-unavailable`                                                                                             |
+| Timeout (10 s)                                | `504 jira-timeout`                                                                                                 |
+
+While connecting (`PUT /jira/connection`), a 401 or 403 from `/myself` becomes `400 jira-credentials-invalid`: "Jira didn't accept this email and API token combination."
+
+---
+
+## 8. Key flows
+
+### 8.1 Connect Jira
+
+```mermaid
+sequenceDiagram
+  participant U as Browser (SPA)
+  participant A as API
+  participant J as Jira Cloud
+  U->>A: PUT /jira/connection {siteUrl, email, apiToken} + X-XSRF-TOKEN
+  A->>A: validate siteUrl allowlist + DTO
+  A->>J: GET /rest/api/3/myself (Basic auth)
+  J-->>A: 200 {accountId, displayName}
+  A->>A: encrypt token (AES-256-GCM), upsert JiraConnection for tenant
+  A-->>U: 200 {connected, siteUrl, email, jiraDisplayName}
+```
+
+### 8.2 Create a finding (UI or API, with idempotency)
+
+```mermaid
+sequenceDiagram
+  participant C as SPA or CI client
+  participant A as API
+  participant D as DB
+  participant J as Jira Cloud
+  C->>A: POST /findings (+ Idempotency-Key?)
+  A->>A: AuthGuard → Principal; ValidationPipe; redact secrets
+  alt Idempotency-Key given and record exists
+    A->>D: find (tenantId, key)
+    A-->>C: 200 replay / 409 reused / 409 in progress
+  end
+  A->>D: insert FindingRecord PENDING (unique per tenant + key)
+  A->>D: load + decrypt tenant's JiraConnection
+  A->>J: GET createmeta issuetypes → pick type
+  A->>J: POST /rest/api/3/issue (ADF + labels)
+  J-->>A: 201 {key}
+  A->>D: mark CREATED (issueKey)
+  A-->>C: 201 {issueKey, issueUrl, replayed:false, redactedSecrets}
+  Note over A,D: on Jira error: mark FAILED (same key may retry), map error (§7.5)
+```
+
+- **Idempotency:** a record found as `FAILED` with the same body is reset to `PENDING` and retried. A unique-constraint violation during the insert means another identical request is running, so the answer is `409 idempotency-in-progress`.
+- **Without an `Idempotency-Key`**, a record is still written, for audit.
+
+### 8.3 Recent findings with the stale state
+
+```mermaid
+stateDiagram-v2
+  [*] --> Loading: select project
+  Loading --> Ready: page received (rows > 0)
+  Loading --> Empty: page received (0 rows, first page)
+  Loading --> Error: failure, no previous rows
+  Ready --> Refreshing: refresh / page change / after create
+  Refreshing --> Ready: success
+  Refreshing --> Stale: failure (keep last rows, banner + retry)
+  Stale --> Refreshing: retry
+  Error --> Loading: retry
+```
+
+---
+
+## 9. Frontend
+
+### 9.1 Stack (K1a, K1b)
+
+- Angular 22: standalone components, signals, zoneless change detection.
+- Angular Material for form controls, autocomplete, snackbar and dialogs. A custom table and badges match the mockup.
+- Typed reactive forms. Validators are built from `@identityhub/shared` `LIMITS`, so the client and server agree.
+
+### 9.2 Routes
+
+| Path                         | Guard      | Page                                                        |
+| ---------------------------- | ---------- | ----------------------------------------------------------- |
+| `/login`, `/signup`          | guest only | Auth forms                                                  |
+| `/`                          | auth       | **Findings**: project picker, finding form, recent findings |
+| `/settings/jira`             | auth       | Connect / status / disconnect Jira                          |
+| `/settings/service-accounts` | auth       | Service accounts and API keys                               |
+
+When Jira isn't connected, the Findings page shows a call to action: "Connect Jira to start reporting findings". It doesn't show a broken form.
+
+### 9.3 State (signals stores)
+
+- **`AuthStore`:** `user`, `status: unknown | authenticated | anonymous`. It's loaded on startup from `GET /auth/me`.
+- **`JiraConnectionStore`:** connection status, plus connect and disconnect.
+- **`ProjectStore`:** the selected project. Remembered in `localStorage` per user (P9), with reads and writes wrapped in try/catch.
+- **`RecentFindingsStore`:**
+  - State: `{ projectKey, rows, pageTokens[], pageIndex, nextPageToken, status, stale, lastLoadedAt, error, order }`.
+  - Implements the state machine in §8.3.
+  - "Previous" pops from the stack of page tokens already seen (P3).
+  - Only the latest request may update state: a request id, or `switchMap`. A slow response for an old project or page can't overwrite a newer one.
+- **`ServiceAccountsStore`:** list, create (it holds the one-time plaintext key until the dialog closes, then drops it), revoke.
+
+### 9.4 UI states (U1)
+
+| Surface          | Loading                              | Empty                                                    | Error                                                                                                                     | Success                                                                                              |
+| ---------------- | ------------------------------------ | -------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------- |
+| Recent findings  | Skeleton rows (no spinner)           | "No findings yet. Use the form to report the first one." | No rows: message + Retry. Rows: rows kept and dimmed, banner "Couldn't refresh – showing results from HH:MM · Retry" (P4) | Table + pagination                                                                                   |
+| Project picker   | Inline progress in the autocomplete  | "No projects you can create issues in"                   | Inline error + retry                                                                                                      | Options; a typed key is validated on blur                                                            |
+| Finding form     | Submit button disabled + "Creating…" | —                                                        | Field errors on the matching fields from Problem Details `errors[]`; other errors in a banner above the form              | Toast "Created NHI-42 · Open in Jira ↗" (+ "masked N secrets"), form reset, list reloads page 1 (P8) |
+| Jira connect     | Button "Verifying…"                  | Connect form                                             | Mapped message ("Jira didn't accept…")                                                                                    | Connected card with site and display name                                                            |
+| Service accounts | Skeleton                             | "No service accounts yet" + explanation                  | Banner + retry                                                                                                            | Key dialog: "Copy this key now — you won't see it again"                                             |
+
+- **Severity** is a colored badge. **Created** is relative time ("3 minutes ago") with the absolute time on hover (U3).
+- **Titles open the Jira issue** in a new tab (`target="_blank" rel="noopener noreferrer"`).
+
+### 9.5 HTTP layer
+
+- `withXsrfConfiguration` uses the default `XSRF-TOKEN` cookie and `X-XSRF-TOKEN` header.
+- **Error interceptor:**
+  - parses Problem Details into a typed `AppError`;
+  - on `401` → clears `AuthStore` and redirects to `/login?returnUrl=…`;
+  - `424 jira-auth-failed` → a "Reconnect Jira" banner with a link.
+- **Network failures** become an `AppError` of type `network`: "Can't reach IdentityHub. Check your connection."
+
+### 9.6 Accessibility (U5)
+
+- Every control has a label.
+- Errors are linked with `aria-describedby`; toasts use a live region.
+- The table uses semantic `<table>` markup. Sortable headers expose `aria-sort`.
+- Full keyboard navigation.
+
+---
+
+## 10. Configuration and running
+
+| Variable         | Default (generated)          | Purpose                                |
+| ---------------- | ---------------------------- | -------------------------------------- |
+| `PORT`           | `3000`                       | HTTP port                              |
+| `NODE_ENV`       | `development`                | `production` turns on `Secure` cookies |
+| `DATABASE_URL`   | `file:./data/identityhub.db` | SQLite file (relative to `apps/api`)   |
+| `ENCRYPTION_KEY` | random 32 bytes (base64)     | AES-256-GCM key for Jira tokens        |
+
+`scripts/setup.mjs` is idempotent:
+
+1. creates the root `.env` with fresh secrets if it's missing (file mode `600`);
+2. `prisma generate`;
+3. `prisma migrate deploy`;
+4. seeds the two demo users.
+
+`npm start` runs setup, then builds everything, then starts the API, which serves the SPA.
+
+---
+
+## 11. Testing strategy (K2)
+
+Unit tests (Vitest in both apps) focus on the places where a bug would be a security or correctness problem:
+
+| Area                           | What's tested                                                                                                                                                                                                  |
+| ------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Tenancy                        | Repositories scope every query by the current tenant. Another tenant's service account → 404. No principal → error                                                                                             |
+| AuthGuard                      | Public routes; missing, expired or idle session → 401; CSRF missing or mismatched → 403; API key on a route without `@AllowApiKey` → 403; missing, invalid, revoked or expired key, or missing scope → 401/403 |
+| Sessions                       | Token hashed at rest; idle and absolute expiry; logout removes the row                                                                                                                                         |
+| Crypto                         | Encrypt/decrypt round trip; tampered ciphertext rejected                                                                                                                                                       |
+| Jira error mapping             | Every row of §7.5                                                                                                                                                                                              |
+| ADF builder                    | Table rows, optional fields left out, user text as plain text nodes                                                                                                                                            |
+| Redaction                      | Each pattern in §4.6; text without secrets left unchanged; count is correct                                                                                                                                    |
+| Validation                     | Unknown fields rejected (`tenantId`); limits enforced                                                                                                                                                          |
+| Idempotency                    | Replay, different-body conflict, in-progress conflict, retry after FAILED                                                                                                                                      |
+| Frontend `RecentFindingsStore` | Loading → ready; empty; error with no rows; error with rows → stale; out-of-order responses ignored; pagination token stack                                                                                    |
+
+Manual end-to-end checks against a real Jira Cloud site are listed in the README.
+
+---
+
+## 12. Scaling and evolution
+
+1. **Database:** SQLite → Postgres. Change the Prisma provider and run migrations. Postgres row-level security can enforce `tenantId` as defense in depth.
+2. **Sessions:** a DB table → Redis, so stateless API instances behind a load balancer can share them.
+3. **Frontend:** the SPA moves to a CDN, with the API on its own host. Cookies then need `Domain`/`SameSite` review, or a shared parent domain.
+4. **Writes to Jira:** `POST /findings` puts the work on a queue (e.g. BullMQ) and returns `202` with a status URL. Workers retry with backoff on 429/5xx, and idempotency keeps retries safe. Rate limits per tenant stop one tenant from starving the others.
+5. **Secrets:** the encryption key moves from an env var to KMS/Vault, with envelope encryption and key rotation (the `v1.` prefix leaves room for new versions).
+6. **Jira auth:** add `OAuthCredentialProvider` (3LO) as the default for a SaaS deployment; keep API tokens as a fallback.
+7. **Tenancy:** users → organizations (§3.4). Org-owned service accounts with their own Jira bot connection remove the dependency on the owner (S4 limitation).
+8. **Observability:** structured logs with a request id; metrics on Jira latency and error rates; an audit-log view built on `FindingRecord`.
+
+---
+
+## 13. Known limitations
+
+- **Labels can be edited by anyone in Jira.** Removing the `identityhub` label hides an issue from the list; adding it shows an issue that wasn't created by the app.
+- **Sorting is by Created only.** Severity and Status are shown but not sortable (P3-sort).
+- **No total count** in pagination (P3, deferred).
+- **Projects that require extra custom fields** can't be used. We return a clear 422 listing the fields (P11).
+- **API keys use the owner's Jira connection** (S4). Jira shows the owner as the reporter; our audit log has the real source.
+- **One Jira site per user** (P12). **Jira Cloud only** (P10).
+- **Redaction is pattern-based** and can miss secrets in unusual formats (S5).
+- **Single-instance deployment** (SQLite, sessions in the DB). See §12 for scaling.
+
+## 14. Bonus: NHI Blog Digest (deferred)
+
+Built only if the core is finished early (B1). Questions to decide at that point:
+
+- **B2:** the trigger (in-app scheduler vs CLI vs GitHub Action).
+- **B3:** which credentials it uses. Most likely a dedicated service account with an "automation" source.
+- **B4:** how to fetch the post (RSS vs HTML) and how to avoid ticketing the same post twice.
+- **B5:** which AI provider and model, and what happens when no key is configured.
+
+If it isn't built, it's listed under "Not done" in the README.

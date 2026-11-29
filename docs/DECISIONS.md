@@ -13,22 +13,23 @@ Working dir `/home/maya/nhi-management-platform` is empty (greenfield, not a git
 
 ## Requirements as I read them (literal)
 
-| # | Requirement | Source |
-|---|---|---|
-| R1 | App login + logout | FR 1 |
-| R2 | Secure session management | FR 1 |
-| R3 | Multiple concurrent users without data interference | FR 1 |
-| R4 | Connect to Jira **after** app logon (app identity ≠ Jira identity) | FR 1 |
-| R5 | Select **or type** a Jira project from the connected workspace | FR 2 |
-| R6 | Form: Title (→ Jira summary), Description | FR 2 |
-| R7 | Show 10 most recent tickets **created from this app** in selected project: title + creation time, clickable → Jira issue in new tab | FR 3 |
-| R8 | UI states: Loading = skeleton rows (no spinner); Empty = "no tickets yet, point at the form"; Error = "last list stays, marked stale" | Mockup |
-| R9 | REST endpoint for external systems: REST conventions, API key, proper status codes & messages, input validation | FR 4 |
-| R10 | Runnable "in the easiest, most frictionless way possible" | Tech req |
-| R11 | Submission: compressed project + repo link + setup instructions + assumptions/decisions + what's not done | Submission |
-| B1 | (Bonus) Blog digest automation, any trigger, no UI | Bonus |
+| #   | Requirement                                                                                                                           | Source     |
+| --- | ------------------------------------------------------------------------------------------------------------------------------------- | ---------- |
+| R1  | App login + logout                                                                                                                    | FR 1       |
+| R2  | Secure session management                                                                                                             | FR 1       |
+| R3  | Multiple concurrent users without data interference                                                                                   | FR 1       |
+| R4  | Connect to Jira **after** app logon (app identity ≠ Jira identity)                                                                    | FR 1       |
+| R5  | Select **or type** a Jira project from the connected workspace                                                                        | FR 2       |
+| R6  | Form: Title (→ Jira summary), Description                                                                                             | FR 2       |
+| R7  | Show 10 most recent tickets **created from this app** in selected project: title + creation time, clickable → Jira issue in new tab   | FR 3       |
+| R8  | UI states: Loading = skeleton rows (no spinner); Empty = "no tickets yet, point at the form"; Error = "last list stays, marked stale" | Mockup     |
+| R9  | REST endpoint for external systems: REST conventions, API key, proper status codes & messages, input validation                       | FR 4       |
+| R10 | Runnable "in the easiest, most frictionless way possible"                                                                             | Tech req   |
+| R11 | Submission: compressed project + repo link + setup instructions + assumptions/decisions + what's not done                             | Submission |
+| B1  | (Bonus) Blog digest automation, any trigger, no UI                                                                                    | Bonus      |
 
 ### Gaps / contradictions spotted between text and mockup
+
 - Mockup has **Severity** column (Critical/High/Medium, sortable) and **Status** column (To Do / In Progress / Done) — the form spec only has Title + Description, and FR3 only requires title + creation time.
 - Mockup shows **pagination** ("Rows 1–10 of 27", Previous/Next) and **sorting** (Created ▼, Severity, Status) — FR3 says "the 10 most recent".
 - Mockup header "Recent tickets · NHI Findings" + **Refresh** link — implies manual refresh; no mention of auto-refresh.
@@ -62,13 +63,13 @@ Legend: ★ = raised by Maya (rephrased). IDs are for referencing answers in the
 
 - **T1** What is a **tenant** — an individual user, or an organization with multiple users? Does an org share one Jira connection, or does every user connect their own Jira?
 - **T2 ★** "Support multiple concurrent users without data interference" — in which cases can users clash? Candidate clash scenarios to confirm we must handle:
-  1. Request-scoped credential leakage (a shared/singleton Jira client holding the "current" user's token) → user A's request runs with user B's credentials. *Main correctness risk.*
+  1. Request-scoped credential leakage (a shared/singleton Jira client holding the "current" user's token) → user A's request runs with user B's credentials. _Main correctness risk._
   2. Cross-tenant data access via IDOR (user A passes user B's connection/project/ticket id).
   3. OAuth **refresh-token rotation race**: two concurrent requests of the same user (or two users sharing an org connection) both refresh → one refresh token becomes invalid → connection breaks.
   4. Same user in multiple tabs/devices: logout in one tab, project switch in another, double-submit of the form → duplicate tickets.
   5. Two users of the same tenant creating tickets simultaneously into the same project (no real conflict in Jira, but list ordering/staleness).
   6. Jira rate limiting (429) caused by one tenant affecting others (shared app-level OAuth client).
-  Which of these are in scope to solve vs document?
+     Which of these are in scope to solve vs document?
 - **T3** Can a user belong to multiple tenants?
 - **T4** Roles: any distinction (admin who manages API keys / Jira connection vs regular member)?
 
@@ -76,32 +77,35 @@ Legend: ★ = raised by Maya (rephrased). IDs are for referencing answers in the
 
 - **S1 ★** How should **secure session management** be implemented? Options (pros/cons below, decision needed):
 
-  | Option | Pros | Cons |
-  |---|---|---|
+  | Option                                                                                                                               | Pros                                                                                                                                                                | Cons                                                                                                                                                              |
+  | ------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- |
   | **A. Server-side session + opaque session id in `HttpOnly; Secure; SameSite=Lax/Strict` cookie** (session store: DB/Redis/in-memory) | Immediate revocation (logout really logs out); no token in JS reach (XSS can't steal it); simplest mental model; Jira tokens stay server-side keyed by session/user | Stateful – needs a store for multi-instance; needs CSRF protection (SameSite + CSRF token or custom header); cookie handling across ports in dev (proxy fixes it) |
-  | **B. Stateless JWT in `HttpOnly` cookie** (short access + refresh rotation) | Horizontally scalable without session store; standard | Revocation is hard (need denylist → stateful anyway); more moving parts (rotation, reuse detection); still needs CSRF protection; over-engineered for a PoC |
-  | **C. JWT in `localStorage` + `Authorization` header** | No CSRF; easy with Angular interceptors | Token exposed to any XSS → session hijack; no real logout; commonly flagged in security reviews – **weak signal for a security-focused company** |
-  | **D. Delegate login to an IdP (Auth0/Keycloak/Atlassian OAuth as login)** | Production-grade, MFA etc. | Extra infra/accounts → hurts "frictionless run"; Atlassian-as-login conflicts with "integrate with Jira *after* logon" |
+  | **B. Stateless JWT in `HttpOnly` cookie** (short access + refresh rotation)                                                          | Horizontally scalable without session store; standard                                                                                                               | Revocation is hard (need denylist → stateful anyway); more moving parts (rotation, reuse detection); still needs CSRF protection; over-engineered for a PoC       |
+  | **C. JWT in `localStorage` + `Authorization` header**                                                                                | No CSRF; easy with Angular interceptors                                                                                                                             | Token exposed to any XSS → session hijack; no real logout; commonly flagged in security reviews – **weak signal for a security-focused company**                  |
+  | **D. Delegate login to an IdP (Auth0/Keycloak/Atlassian OAuth as login)**                                                            | Production-grade, MFA etc.                                                                                                                                          | Extra infra/accounts → hurts "frictionless run"; Atlassian-as-login conflicts with "integrate with Jira _after_ logon"                                            |
 
   Sub-questions: session lifetime / idle timeout? "Remember me"? Concurrent sessions per user allowed?
+
 - **S2** Jira **credential type** – how does a user connect Jira?
 
-  | Option | Pros | Cons |
-  |---|---|---|
-  | **A. OAuth 2.0 (3LO) via Atlassian Developer Console** | Correct production pattern; scoped consent; user never pastes secrets; revocable; shows understanding | Requires registering an OAuth app (client id/secret, callback URL) → reviewer must create one to run it (friction!); token refresh + rotating refresh tokens; `cloudId` resolution via `accessible-resources` |
-  | **B. User-supplied API token + email + site URL (Basic auth)** | Zero setup for reviewer besides a Jira account; simple | Long-lived, user-wide-privilege secret stored by us (must be encrypted at rest); no scopes; UX of pasting tokens |
-  | **C. Support both** (OAuth if configured, API token fallback) | Frictionless + shows the right design | More code/time |
+  | Option                                                         | Pros                                                                                                  | Cons                                                                                                                                                                                                          |
+  | -------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+  | **A. OAuth 2.0 (3LO) via Atlassian Developer Console**         | Correct production pattern; scoped consent; user never pastes secrets; revocable; shows understanding | Requires registering an OAuth app (client id/secret, callback URL) → reviewer must create one to run it (friction!); token refresh + rotating refresh tokens; `cloudId` resolution via `accessible-resources` |
+  | **B. User-supplied API token + email + site URL (Basic auth)** | Zero setup for reviewer besides a Jira account; simple                                                | Long-lived, user-wide-privilege secret stored by us (must be encrypted at rest); no scopes; UX of pasting tokens                                                                                              |
+  | **C. Support both** (OAuth if configured, API token fallback)  | Frictionless + shows the right design                                                                 | More code/time                                                                                                                                                                                                |
+
 - **S3** Storage of Jira credentials: encrypted at rest (e.g., AES-256-GCM with key from env) — confirm required. Key management for PoC = env var?
 - **S4 ★** How do **external systems** (scanners, CI/CD) authenticate and on whose behalf do they create tickets?
 
-  | Option | Pros | Cons |
-  |---|---|---|
-  | **A. API key issued by a user (personal access key)**, acts as that user with that user's Jira connection | Simple; reuses user's Jira connection; audit = user | Ticket breaks if user leaves/disconnects; machine acting as human (ironic for an NHI product); |
-  | **B. API key per tenant ("service/integration key"), bound to a tenant-level Jira connection** | Matches NHI domain (non-human identity with its own lifecycle); survives user churn; clean tenancy boundary | Needs tenant-level Jira connection concept + someone to own it; more modelling |
-  | **C. Dedicated "service account" entity per integration** (name, scopes e.g. `tickets:create`, optional default project, expiry, last-used) holding one or more keys | Best practice (least privilege, rotation, per-integration revocation, audit); dogfoods the NHI concept | Most work; needs key management UI |
-  | **D. Static key(s) in env/config** | Trivial | No tenancy, no rotation, no revocation – fails the multi-tenancy criterion |
+  | Option                                                                                                                                                               | Pros                                                                                                        | Cons                                                                                           |
+  | -------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------- |
+  | **A. API key issued by a user (personal access key)**, acts as that user with that user's Jira connection                                                            | Simple; reuses user's Jira connection; audit = user                                                         | Ticket breaks if user leaves/disconnects; machine acting as human (ironic for an NHI product); |
+  | **B. API key per tenant ("service/integration key"), bound to a tenant-level Jira connection**                                                                       | Matches NHI domain (non-human identity with its own lifecycle); survives user churn; clean tenancy boundary | Needs tenant-level Jira connection concept + someone to own it; more modelling                 |
+  | **C. Dedicated "service account" entity per integration** (name, scopes e.g. `tickets:create`, optional default project, expiry, last-used) holding one or more keys | Best practice (least privilege, rotation, per-integration revocation, audit); dogfoods the NHI concept      | Most work; needs key management UI                                                             |
+  | **D. Static key(s) in env/config**                                                                                                                                   | Trivial                                                                                                     | No tenancy, no rotation, no revocation – fails the multi-tenancy criterion                     |
 
   Sub-questions: is key management (create/list/revoke, show-once, hashed storage, prefix for identification, expiry) in UI scope? Is the target project in the request body or bound to the key? Rate limiting? Idempotency key to prevent duplicate tickets on CI retries?
+
 - **S5** Sensitive data in findings (e.g., the masked `AKIA…7Q2F`): should we detect/mask secrets in title/description before sending to Jira?
 - **S6** Security hardening expected level: CSRF, helmet/security headers, CORS policy, rate limiting on login, password hashing (argon2/bcrypt), input sanitization, audit log?
 
@@ -122,7 +126,7 @@ Legend: ★ = raised by Maya (rephrased). IDs are for referencing answers in the
 - **K1 ★** Stack choice. Candidates given Maya's experience:
   - Angular + **NestJS** (TypeScript end-to-end, shared types, Nest's module/guard/DI model mirrors Angular → easy to keep one repo and one toolchain).
   - Angular + **Java / Spring Boot** (Maya's strongest backend; Spring Security sessions/CSRF out of the box; two toolchains → more friction to run unless dockerized).
-  Decision needed. Sub-questions: Angular version (latest, standalone components + signals?), state management (signals/services vs NgRx), UI library (Angular Material vs Tailwind vs custom), ORM (Prisma / TypeORM / Drizzle / JPA).
+    Decision needed. Sub-questions: Angular version (latest, standalone components + signals?), state management (signals/services vs NgRx), UI library (Angular Material vs Tailwind vs custom), ORM (Prisma / TypeORM / Drizzle / JPA).
 - **K2** Testing expectations: unit tests (backend services/guards, frontend components/stores)? E2E (Playwright/Cypress)? Contract tests against a mocked Jira?
 - **K3** Lint/format, CI pipeline (GitHub Actions) — expected or nice-to-have?
 - **K4** Node/Java version pinning; `.env.example`.
@@ -171,16 +175,18 @@ Legend: ★ = raised by Maya (rephrased). IDs are for referencing answers in the
 ---
 
 ## Assumptions (agreed)
+
 Every assumption was turned into an explicit decision below together with Maya; the "Rationale" column says where an answer was taken from the brief rather than chosen.
 
 ## Decision Log
-| ID | Decision | Alternatives | Rationale | Date |
-|---|---|---|---|---|
-| K1 | **Angular (frontend) + NestJS (backend)**, TypeScript end-to-end | Angular + Spring Boot | One toolchain → most frictionless run; shared DTO types; Nest DI/guards/modules mirror Angular; Maya knows both | 2026-11-29 |
-| S2 | **Jira API token (Basic auth) first**, behind a `JiraCredentialProvider` abstraction; OAuth 2.0 3LO added if time permits, else documented as the production path | OAuth-only; both fully; token-only | Frictionless for the reviewer (no OAuth app registration, no committed client secret); the abstraction keeps the Jira client independent of the auth method so OAuth is an additive change | 2026-11-29 |
-| S4 | **Service account per integration** (name, owner, scopes, expiry, last-used, revoke; keys random + prefixed, SHA-256-hashed, shown once). API calls use the **owner's Jira connection** | Service account with its own Jira connection; simple personal key | Treats our own API keys as governed NHIs (domain fit); least privilege + rotation. Known limitation: the key stops working if the owner disconnects Jira; production path = dedicated bot Jira connection | 2026-11-29 |
-| P5/P6 | **Recent tickets = all app-created tickets in the selected Jira project**, whoever created them: any app user, external systems (service accounts) and the bonus automation. Not only "my" tickets | Per-user list | Maya: findings belong to a project, not a user. Users want to see what scanners and CI pipelines reported. Several users can connect to the same Jira project | 2026-11-29 |
-| T1 | **User = tenant with centralized scoping.** `tenantId` (= userId today) on every row we own, resolved by one `TenantContext` and always applied in repositories. Data that is shared lives **in Jira**, and Jira's permissions decide who sees it, because every Jira call uses the requesting user's own credentials | Explicit 1-user orgs; full orgs | Nothing in *our* DB needs to be shared in the PoC, since tickets are shared through Jira. Our DB only holds private per-user data (credentials, sessions, service accounts and keys). Centralized scoping keeps a later move to orgs to one change (TenantContext → user.orgId) | 2026-11-29 |
+
+| ID    | Decision                                                                                                                                                                                                                                                                                                              | Alternatives                                                      | Rationale                                                                                                                                                                                                                                                                       | Date       |
+| ----- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------- |
+| K1    | **Angular (frontend) + NestJS (backend)**, TypeScript end-to-end                                                                                                                                                                                                                                                      | Angular + Spring Boot                                             | One toolchain → most frictionless run; shared DTO types; Nest DI/guards/modules mirror Angular; Maya knows both                                                                                                                                                                 | 2026-11-29 |
+| S2    | **Jira API token (Basic auth) first**, behind a `JiraCredentialProvider` abstraction; OAuth 2.0 3LO added if time permits, else documented as the production path                                                                                                                                                     | OAuth-only; both fully; token-only                                | Frictionless for the reviewer (no OAuth app registration, no committed client secret); the abstraction keeps the Jira client independent of the auth method so OAuth is an additive change                                                                                      | 2026-11-29 |
+| S4    | **Service account per integration** (name, owner, scopes, expiry, last-used, revoke; keys random + prefixed, SHA-256-hashed, shown once). API calls use the **owner's Jira connection**                                                                                                                               | Service account with its own Jira connection; simple personal key | Treats our own API keys as governed NHIs (domain fit); least privilege + rotation. Known limitation: the key stops working if the owner disconnects Jira; production path = dedicated bot Jira connection                                                                       | 2026-11-29 |
+| P5/P6 | **Recent tickets = all app-created tickets in the selected Jira project**, whoever created them: any app user, external systems (service accounts) and the bonus automation. Not only "my" tickets                                                                                                                    | Per-user list                                                     | Maya: findings belong to a project, not a user. Users want to see what scanners and CI pipelines reported. Several users can connect to the same Jira project                                                                                                                   | 2026-11-29 |
+| T1    | **User = tenant with centralized scoping.** `tenantId` (= userId today) on every row we own, resolved by one `TenantContext` and always applied in repositories. Data that is shared lives **in Jira**, and Jira's permissions decide who sees it, because every Jira call uses the requesting user's own credentials | Explicit 1-user orgs; full orgs                                   | Nothing in _our_ DB needs to be shared in the PoC, since tickets are shared through Jira. Our DB only holds private per-user data (credentials, sessions, service accounts and keys). Centralized scoping keeps a later move to orgs to one change (TenantContext → user.orgId) | 2026-11-29 |
 
 | A3/A6 | **SQLite (file DB) accessed through an ORM, plus one command (`npm start`).** The backend serves the built Angular app on the same origin (no CORS, simple cookies). The scale-out path is documented (see Discussion notes → A3) | Postgres + docker compose; both | Zero infrastructure for the reviewer; small PoC. The ORM keeps moving to Postgres a config + migration change | 2026-11-29 |
 | D1 | **Time budget is about 1 day of work** | 2–3 days; a week | Maya's constraint. Effects on scope: OAuth is documented, not built (consistent with S2). The bonus is skipped unless the core is done early. Service-account UI stays minimal (create / list / revoke) | 2026-11-29 |
@@ -206,7 +212,7 @@ Every assumption was turned into an explicit decision below together with Maya; 
 | A9 | **RFC 9457 Problem Details** for every error, with field-level `errors[]`. Jira errors are translated into user-meaningful messages | Custom shape | A standard shape, and both the UI and external clients parse errors the same way | 2026-11-29 |
 | S3 | **The setup script auto-generates `.env` secrets (encryption key, session secret) on first run if they're missing.** Documented as dev-only; production → KMS/Vault | Fail fast if missing | Frictionless run | 2026-11-29 |
 
-| S6 | **All four hardening items:** helmet (CSP allows inline *styles* only, because Angular/Material inject them), `@nestjs/throttler` on login, sign-up and the public API, a global ValidationPipe with `whitelist` + `forbidNonWhitelisted`, and sessions with a 12h absolute / 1h idle timeout (multiple sessions per user allowed) | A subset | Security and multi-tenancy are explicitly graded. Strict validation blocks mass-assignment of `tenantId`/`ownerId`. Throttling protects login and the owner's Jira quota. Each item is cheap | 2026-11-29 |
+| S6 | **All four hardening items:** helmet (CSP allows inline _styles_ only, because Angular/Material inject them), `@nestjs/throttler` on login, sign-up and the public API, a global ValidationPipe with `whitelist` + `forbidNonWhitelisted`, and sessions with a 12h absolute / 1h idle timeout (multiple sessions per user allowed) | A subset | Security and multi-tenancy are explicitly graded. Strict validation blocks mass-assignment of `tenantId`/`ownerId`. Throttling protects login and the owner's Jira quota. Each item is cheap | 2026-11-29 |
 | P8/U4 | **After a create:** a toast with a link to the issue, the form resets, and the list reloads page 1. Otherwise refresh is manual only (no polling) | Polling every 60s | Saves Jira quota and avoids the stale banner flickering | 2026-11-29 |
 | P9 | **The last selected project is remembered in localStorage** (in try/catch, works without it) | Stored on the user in the DB; not remembered | A per-browser convenience with no backend cost | 2026-11-29 |
 | U2 | **Validation:** Title 1–255, identifier ≤200, description ≤10k. Required: Title, Severity, Identity type, Identifier, Finding type. Optional: Platform, Environment, Description. Shared constants enforced on client and server | — | Jira's summary limit is 255. Required fields carry the minimum a fixer needs | 2026-11-29 |
@@ -226,33 +232,44 @@ Every assumption was turned into an explicit decision below together with Maya; 
 | B1 | **Bonus only if the core is done early.** Details B2–B5 are decided then; otherwise it's listed under "not done" | Design only; build | 1-day budget; core quality comes first | 2026-11-29 |
 | A4 | **Jira label (`identityhub`) + local audit record.** The label drives the shared Recent list: JQL `project = X AND labels = identityhub ORDER BY created DESC`, 10 results, run with the requester's credentials. Our DB also logs every creation per tenant: source (user / service account / automation), issue key, site, project, idempotency key | Label only; entity property; DB only | The label works for every source and every user on the project, and Jira enforces permissions. Entity properties can't be searched with JQL without Forge/Connect. A DB-only list would break P6 or skip Jira's permission checks. The audit record gives us the true source and duplicate protection for CI retries. Known limitation: anyone in Jira can edit labels | 2026-11-29 |
 
-**P3 total count – implementation note (deferred):** `POST /rest/api/3/search/approximate-count` with the same JQL returns an *approximate* count. Show it as "≈27", run it in parallel with the page fetch, and hide it if it fails, so a count failure never blocks the list.
+**P3 total count – implementation note (deferred):** `POST /rest/api/3/search/approximate-count` with the same JQL returns an _approximate_ count. Show it as "≈27", run it in parallel with the page fetch, and hide it if it fails, so a count failure never blocks the list.
 
 **Constraints that follow from T1 + P6:**
+
 - Any server-side cache of Jira data must be keyed per **user/connection**, never by project alone. Otherwise a user without Jira access to a project could be served another user's cached results, which would be a cross-tenant leak.
 - A project is identified by **Jira site (cloudId / base URL) + project key**. Project key `NHI` on two different Jira sites means two different projects.
 - Tickets created through the API run with the service-account owner's Jira connection, so Jira shows that owner as the reporter. The app's own record should store the source (user / service account / automation) for audit.
 
+### Decisions made while writing the spec and implementing
 
-### Decisions made during implementation
-Small choices that came up while building. Each one amends or details an earlier decision and was flagged to Maya when made.
+Smaller choices that came up after planning. Each one amends or details an earlier decision and was flagged to Maya when made.
 
-| ID | Decision | Alternatives | Rationale | Date |
-|---|---|---|---|---|
-| K4a | **Node 24 LTS** in `.nvmrc`; `engines` accepts Node ≥ 22.12. Amends K3/K4 (planned Node 22) | Node 22 | Node 24 is the current Active LTS (22 is in maintenance), it is what the dev machine runs, and the Nest 12 template targets it | 2026-11-29 |
-| K3a | **oxlint** (ESLint-compatible rules, type-aware) + Prettier, one config at the repo root for both apps. Amends K3 (planned ESLint) | ESLint + angular-eslint | It is the NestJS 12 generator's default, needs no plugin setup and runs in milliseconds; the rules are ESLint's | 2026-11-29 |
-| K1d | **Prisma 7.10.1 pinned** with the `better-sqlite3` driver adapter | Prisma 8 | npm's `latest` tag currently points at an 8.0 release candidate; we stay on the newest stable release | 2026-11-29 |
-| K1e | **npm `allowScripts` allowlist** in the root `package.json`: install scripts are allowed only for the native/build packages that need them (Prisma engines, better-sqlite3, argon2, esbuild, Angular's build helpers); `@scarf/scarf` (install telemetry) is denied | Allow all scripts | npm 11 blocks install scripts by default; an explicit allowlist keeps installs reproducible without running arbitrary package code | 2026-11-29 |
-| K1f | Removed the `@nestjs/observe` module the Nest 12 template adds | Keep it | It is a hosted telemetry SaaS that needs sign-up; not wanted in a PoC that handles credentials | 2026-11-29 |
-| S1a | Session cookie gets the `Secure` flag when `NODE_ENV=production`. The generated local `.env` uses `development`, because the reviewer runs on `http://localhost` | Always `Secure` | Browsers differ on whether they keep `Secure` cookies on plain-http localhost; this keeps the local run reliable. Production must run behind HTTPS with `NODE_ENV=production` (documented) | 2026-11-29 |
-| S1b | Passwords: 12–128 characters, hashed with argon2id | Shorter minimum; complexity rules | Length is what matters (NIST SP 800-63B); no composition rules | 2026-11-29 |
+| ID  | Decision                                                                                                                                                                                                                                                            | Alternatives                                | Rationale                                                                                                                                                                                  | Date       |
+| --- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ---------- |
+| K4a | **Node 24 LTS** in `.nvmrc`; `engines` accepts Node ≥ 22.12. Amends K3/K4 (planned Node 22)                                                                                                                                                                         | Node 22                                     | Node 24 is the current Active LTS (22 is in maintenance), it is what the dev machine runs, and the Nest 12 template targets it                                                             | 2026-11-29 |
+| K3a | **oxlint** (ESLint-compatible rules, type-aware) + Prettier, one config at the repo root for both apps. Amends K3 (planned ESLint)                                                                                                                                  | ESLint + angular-eslint                     | It is the NestJS 12 generator's default, needs no plugin setup and runs in milliseconds; the rules are ESLint's                                                                            | 2026-11-29 |
+| K1d | **Prisma 7.10.1 pinned** with the `better-sqlite3` driver adapter                                                                                                                                                                                                   | Prisma 8                                    | npm's `latest` tag currently points at an 8.0 release candidate; we stay on the newest stable release                                                                                      | 2026-11-29 |
+| K1e | **npm `allowScripts` allowlist** in the root `package.json`: install scripts are allowed only for the native/build packages that need them (Prisma engines, better-sqlite3, argon2, esbuild, Angular's build helpers); `@scarf/scarf` (install telemetry) is denied | Allow all scripts                           | npm 11 blocks install scripts by default; an explicit allowlist keeps installs reproducible without running arbitrary package code                                                         | 2026-11-29 |
+| K1f | Removed the `@nestjs/observe` module the Nest 12 template adds                                                                                                                                                                                                      | Keep it                                     | It is a hosted telemetry SaaS that needs sign-up; not wanted in a PoC that handles credentials                                                                                             | 2026-11-29 |
+| S1a | Session cookie gets the `Secure` flag when `NODE_ENV=production`. The generated local `.env` uses `development`, because the reviewer runs on `http://localhost`                                                                                                    | Always `Secure`                             | Browsers differ on whether they keep `Secure` cookies on plain-http localhost; this keeps the local run reliable. Production must run behind HTTPS with `NODE_ENV=production` (documented) | 2026-11-29 |
+| S1b | Passwords: 12–128 characters, hashed with argon2id                                                                                                                                                                                                                  | Shorter minimum; complexity rules           | Length is what matters (NIST SP 800-63B); no composition rules                                                                                                                             | 2026-11-29 |
+| D7  | **Docs before code:** README, TECH_SPEC and DECISIONS are written in full before feature implementation continues                                                                                                                                                   | Write docs at the end                       | Maya's request: the design is reviewed as a whole first, and the code follows the spec                                                                                                     | 2026-11-29 |
+| S5a | `POST /findings` returns `redactedSecrets` (count of masked secrets), and the UI mentions it in the success toast                                                                                                                                                   | Silent redaction                            | Users should know their text was changed before it reached Jira                                                                                                                            | 2026-11-29 |
+| A9a | A Jira token rejected by Jira → **`424 jira-auth-failed`**, not 401                                                                                                                                                                                                 | 401                                         | The SPA treats 401 as "your IdentityHub session ended" and redirects to login; a broken Jira token is a failed dependency and needs a "Reconnect Jira" prompt instead                      | 2026-11-29 |
+| A9b | Problem Details `type` catalogue and Jira error mapping as listed in TECH_SPEC §6.4 / §7.5 (e.g. `jira-required-fields` → 422, `jira-unavailable` → 502, `jira-timeout` → 504 after 10 s)                                                                           | Pass Jira errors through                    | Stable codes for clients; messages that tell the user what to do                                                                                                                           | 2026-11-29 |
+| S6a | Rate limits: 100 req/min/IP global, 10/min/IP on login and sign-up, 30/min per principal on `POST /findings`. Request body limit 100 kB                                                                                                                             | Other numbers                               | Generous for normal use, low enough to stop guessing and runaway CI loops                                                                                                                  | 2026-11-29 |
+| S4a | Service account = name unique per tenant + scope `findings:create`; created together with its first key; keys optionally expire in 1–365 days; revoking an account revokes all its keys; cross-tenant ids return 404                                                | Key without an account; 403 for others' ids | Usable immediately; 404 does not confirm another tenant's record exists                                                                                                                    | 2026-11-29 |
+| A4a | Idempotency: same key + same body → `200` replay; different body → `409 idempotency-key-reused`; still running → `409 idempotency-in-progress`; a FAILED attempt may be retried with the same key                                                                   | Reject all reuse                            | Matches the common Idempotency-Key semantics; safe CI retries                                                                                                                              | 2026-11-29 |
+| U7  | UI routes: `/` (findings), `/settings/jira`, `/settings/service-accounts`, `/login`, `/signup`. Without a Jira connection the findings page shows a "Connect Jira" call to action instead of the form                                                               | One page                                    | Clear separation of reporting from settings                                                                                                                                                | 2026-11-29 |
 
 ## Discussion notes
 
 ### S2 – How Jira Cloud authentication works
+
 **API token (Basic auth).** The user creates a token at id.atlassian.com → Security → API tokens. Our backend calls `https://<site>.atlassian.net/rest/api/3/...` with `Authorization: Basic base64(email:token)`. A classic token has **all** of the user's permissions, across all Atlassian products, until it expires or is revoked. To call Jira we need the plaintext token, so we can't hash it; we have to store it encrypted and reversible (e.g., AES-256-GCM with a key from env). Connect flow: a form with site URL, email and token → the backend validates it with `GET /myself` → encrypts and stores it. Revocation happens in Atlassian, and we see it as a 401.
 
 **OAuth 2.0 (3LO, authorization-code grant).** One-time setup: register an app at developer.atlassian.com, set the callback URL, set the scopes (`read:jira-work write:jira-work read:jira-user offline_access`) and get a client_id/secret. Each user then goes through this flow:
+
 1. "Connect Jira" → the backend creates a random `state` tied to the session (CSRF protection) → 302 to `auth.atlassian.com/authorize?...`.
 2. The user signs in to Atlassian, picks a site and approves the scopes.
 3. Callback with `code` + `state` → the backend checks `state` and exchanges the code (using the client secret) for an **access token (~1h)** and a **refresh token**.
@@ -261,26 +278,29 @@ Small choices that came up while building. Each one amends or details an earlier
 6. Refresh: you get a new access token and a **new refresh token**, and the old refresh token stops working (rotation). Concurrent refreshes therefore need a per-connection single-flight lock (this is clash case T2.3).
 
 Caveats:
+
 - The client secret must never be committed. So a reviewer running the repo has to register their own Atlassian app.
 - That app's distribution/sharing has to be enabled before users other than the owner can consent.
 
-| | API token | OAuth 3LO |
-|---|---|---|
-| Reviewer setup | Jira account + token | Jira account + register an OAuth app + env vars |
-| Damage if the secret leaks | Everything the user can do (unscoped) | Scoped, and the access token lives about 1h |
-| What we store | Long-lived secret (encrypted) | Refresh token (encrypted) plus a short-lived access token |
-| Revocation | User deletes the token | User revokes the app in their Atlassian account |
-| Complexity | Low | Redirect flow, state/CSRF, refresh rotation and locking, cloudId |
-| Production fit | Fine for internal tools, weak for a SaaS | The standard for a multi-tenant SaaS |
+|                            | API token                                | OAuth 3LO                                                        |
+| -------------------------- | ---------------------------------------- | ---------------------------------------------------------------- |
+| Reviewer setup             | Jira account + token                     | Jira account + register an OAuth app + env vars                  |
+| Damage if the secret leaks | Everything the user can do (unscoped)    | Scoped, and the access token lives about 1h                      |
+| What we store              | Long-lived secret (encrypted)            | Refresh token (encrypted) plus a short-lived access token        |
+| Revocation                 | User deletes the token                   | User revokes the app in their Atlassian account                  |
+| Complexity                 | Low                                      | Redirect flow, state/CSRF, refresh rotation and locking, cloudId |
+| Production fit             | Fine for internal tools, weak for a SaaS | The standard for a multi-tenant SaaS                             |
 
 Design either way: a `JiraCredentialProvider` abstraction (`getAuthHeaders()`, `getBaseUrl()`), so the Jira client doesn't care which method is used and we can add the other one later.
 
 ### T1 – Tenant model
+
 - What the tenant choice decides: who owns the Jira connection, who sees which tickets (P6), and who owns API keys (S4).
 - Org-shared Jira connection risk: if members share one admin's credentials, a member can create issues in projects they personally can't access. That is privilege escalation, which makes a per-user Jira connection safer.
 - Cheap middle ground: an `Organization` entity exists from day one, and every row carries `tenantId`. Sign-up creates a one-user org, and seed data adds a second org so isolation can be demonstrated. Invites are out of scope.
 
 **Round 2: clarifying the models.**
+
 - "User = tenant" is **not** "everyone in one org". Every user is a separate island. "Everyone in one org" is a different model: single-tenant, i.e., no tenancy at all. That model would fail "no data interference".
 - The models, from least to most isolated:
   - **Single-tenant:** everything is global and shared.
@@ -297,6 +317,7 @@ Design either way: a `JiraCredentialProvider` abstraction (`getAuthHeaders()`, `
 - **A subtlety that links T1 to A4:** suppose we identify "app tickets" only by a Jira label. Then two of our tenants connected to the same Jira project would see each other's app-created tickets. Isolation would then be decided by Jira, not by us. A per-tenant DB record of created issues keeps isolation in our hands.
 
 ### S4 – External-system API keys
+
 - Mechanics (same whatever the ownership):
   - 32 random bytes with an identifiable prefix (e.g., `ihk_…`, which secret scanners can detect).
   - Only a SHA-256 hash is stored. Keys are high-entropy, so a slow hash isn't needed, and hashing makes lookup by hash possible.
@@ -308,6 +329,7 @@ Design either way: a `JiraCredentialProvider` abstraction (`getAuthHeaders()`, `
 - Domain fit: Oasis sells NHI governance. Modelling our own keys as governed NHIs (owner, scopes, expiry, rotation, last-used) shows we understand the domain.
 
 ### A3 – How the design scales (for the README "Future" section)
+
 1. **Database:** SQLite → Postgres. The ORM abstracts the provider, so this is a config change plus running migrations. Avoid SQLite-only SQL.
 2. **Sessions:** a DB table → Redis, so that several stateless app instances behind a load balancer share them.
 3. **App tier:** stateless NestJS instances that scale horizontally. Serve the Angular build from a CDN.
@@ -317,6 +339,7 @@ Design either way: a `JiraCredentialProvider` abstraction (`getAuthHeaders()`, `
 7. **Automation:** the bonus digest runs as a separate worker or scheduled job, not inside the web process.
 
 ### S1 – Sessions explained simply
+
 - **Server-side session = a coat-check ticket.**
   - You get a ticket with a random number on it. Your coat (who you are) stays behind the counter.
   - Logout = the clerk throws the coat record away, so the ticket is instantly worthless.
@@ -331,13 +354,14 @@ Design either way: a `JiraCredentialProvider` abstraction (`getAuthHeaders()`, `
 - **CSRF:** because the browser shows the cookie automatically, an evil site could make your browser send a request to us. Two fixes:
   - a **SameSite** cookie ("only show it when I'm actually at this venue");
   - a CSRF token or a required custom header.
-  localStorage has no CSRF problem, but trades it for XSS token theft, which is worse.
+    localStorage has no CSRF problem, but trades it for XSS token theft, which is worse.
 - **External systems don't use sessions.** They send an API key with every request (S4).
 
 ### P1 – What a person fixing an NHI finding needs to see
+
 1. **What identity:** name/ID (secrets masked, e.g., `AKIA…7Q2F`); type (service account, access key, service principal, OAuth app, token); platform (AWS / GCP / Azure / GitHub / Okta …); account and environment (prod or staging).
 2. **What's wrong:** the finding type (stale/unused, overprivileged, expiring/expired, never rotated, leaked, orphaned/no owner, shared across apps) and the **evidence** ("last used 143 days ago", "has AdministratorAccess", "expires in 6 days").
-3. **How bad:** severity and *why* (prod + admin rights + exposure).
+3. **How bad:** severity and _why_ (prod + admin rights + exposure).
 4. **Who:** the owner or responsible team (often unknown for NHIs, which is itself a finding). Also the **consumers**: which workloads use the identity, because rotating or deleting it can break production.
 5. **What to do:** the recommended fix (rotate, cut permissions down to least privilege, disable then delete, assign an owner) plus warnings.
 6. **Context:** where it was detected (scanner / pipeline / user and run id), when it was detected, a link back to IdentityHub, and a due date / SLA.
