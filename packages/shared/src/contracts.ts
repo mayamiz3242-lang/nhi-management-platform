@@ -124,7 +124,7 @@ export interface ServiceAccount {
 
 export interface CreateServiceAccountRequest {
   name: string;
-  /** Days until the first key expires; omit for no expiry. */
+  /** Days until the first key expires: 1–365, default 90 (decision S4e). */
   expiresInDays?: number;
 }
 

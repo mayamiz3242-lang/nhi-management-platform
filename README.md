@@ -60,7 +60,7 @@ The token is verified with Jira, encrypted (AES-256-GCM) and never sent back to 
 
 ### Report findings from a script or CI pipeline
 
-1. Open **Settings → Service accounts → New service account** and copy the key. It's shown only once.
+1. Open **Settings → Service accounts → New service account** and copy the key. It's shown only once. Keys expire after 90 days unless you choose 1–365 days; each account can have 2 active keys, so you can rotate: create a new key, switch the pipeline, revoke the old one.
 2. Call the API:
 
 ```bash
@@ -174,6 +174,8 @@ _This section is finalized at submission._ Planned scope cuts so far:
 - Sorting by severity or status; organizations and roles; several Jira sites; projects that require custom fields.
 - Duplicate protection after an unclear failure: if Jira times out or fails with a 5xx while creating a ticket, a retry with the same `Idempotency-Key` can create a second ticket (open issue OI2, [TECH_SPEC §13](docs/TECH_SPEC.md#13-known-limitations)).
 - Expiry and cleanup of idempotency keys: they're kept forever in this PoC, which a real system can't allow. See [TECH_SPEC §13](docs/TECH_SPEC.md#13-known-limitations).
+- A read-only "Revoked" history: revoked service accounts and their keys are currently not shown anywhere.
+- A warning when Jira is reconnected to a different site: existing API keys then silently create their tickets on the new site.
 - Proactive detection of a revoked Jira token: it's noticed when a Jira call fails (clear "Reconnect Jira" message), not on the settings page ahead of time. See [TECH_SPEC §13](docs/TECH_SPEC.md#13-known-limitations).
 - Bonus "NHI Blog Digest": only if time allows.
 - How the design scales: see [TECH_SPEC §12](docs/TECH_SPEC.md#12-scaling-and-evolution).

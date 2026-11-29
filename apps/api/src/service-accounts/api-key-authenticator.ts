@@ -2,6 +2,7 @@ import { Injectable } from '@nestjs/common';
 import { CryptoService } from '../crypto/crypto.service.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import type { ServiceAccountPrincipal } from '../tenancy/principal.js';
+import { parseScopes } from './scopes.js';
 
 export const API_KEY_PREFIX = 'ihk_';
 // lastUsedAt is refreshed at most once a minute, to avoid a DB write on every request.
@@ -56,7 +57,7 @@ export class ApiKeyAuthenticator {
       serviceAccountId: key.serviceAccountId,
       serviceAccountName: key.serviceAccount.name,
       apiKeyId: key.id,
-      scopes: key.serviceAccount.scopes.split(' ').filter(Boolean),
+      scopes: parseScopes(key.serviceAccount.scopes),
     };
   }
 }

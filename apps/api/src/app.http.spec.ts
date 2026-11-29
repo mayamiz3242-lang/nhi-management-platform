@@ -323,93 +323,94 @@ describe('HTTP API (Jira connection)', () => {
   });
 });
 
-describe('HTTP API (findings)', () => {
-  const finding = {
-    projectKey: 'KAN',
-    title: 'Stale service account: svc-deploy-prod',
-    severity: 'high',
-    identityType: 'service_account',
-    identityIdentifier: 'svc-deploy-prod',
-    findingType: 'stale',
-  };
-  const searchPage = {
-    issues: [
-      {
-        key: 'KAN-7',
-        fields: {
-          summary: finding.title,
-          created: '2026-11-29T15:04:05.000+0200',
-          labels: ['identityhub', 'severity-high'],
-          status: { name: 'To Do', statusCategory: { key: 'new' } },
-        },
+// Shared by the findings and service-accounts blocks below.
+const finding = {
+  projectKey: 'KAN',
+  title: 'Stale service account: svc-deploy-prod',
+  severity: 'high',
+  identityType: 'service_account',
+  identityIdentifier: 'svc-deploy-prod',
+  findingType: 'stale',
+};
+const searchPage = {
+  issues: [
+    {
+      key: 'KAN-7',
+      fields: {
+        summary: finding.title,
+        created: '2026-11-29T15:04:05.000+0200',
+        labels: ['identityhub', 'severity-high'],
+        status: { name: 'To Do', statusCategory: { key: 'new' } },
       },
-    ],
-  };
+    },
+  ],
+};
 
-  /** A fake Jira site; records the Authorization header of every call. */
-  function stubJiraSite() {
-    const authorizations: string[] = [];
-    let issues = 0;
-    vi.stubGlobal(
-      'fetch',
-      vi.fn(async (input: string, init: RequestInit) => {
-        authorizations.push((init.headers as Record<string, string>)['Authorization']!);
-        const path = new URL(input).pathname;
-        if (path === '/rest/api/3/myself')
-          return new Response(JSON.stringify({ accountId: 'a', displayName: 'A' }));
-        if (path.endsWith('/issuetypes'))
-          return new Response(
-            JSON.stringify({ issueTypes: [{ id: '1', name: 'Task', subtask: false }] }),
-          );
-        if (path === '/rest/api/3/issue')
-          return new Response(JSON.stringify({ id: String(++issues), key: `KAN-${issues}` }), {
-            status: 201,
-          });
-        if (path === '/rest/api/3/search/jql') return new Response(JSON.stringify(searchPage));
-        throw new Error(`unexpected Jira call ${path}`);
-      }),
+/** A fake Jira site; records the Authorization header of every call. */
+function stubJiraSite() {
+  const authorizations: string[] = [];
+  let issues = 0;
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async (input: string, init: RequestInit) => {
+      authorizations.push((init.headers as Record<string, string>)['Authorization']!);
+      const path = new URL(input).pathname;
+      if (path === '/rest/api/3/myself')
+        return new Response(JSON.stringify({ accountId: 'a', displayName: 'A' }));
+      if (path.endsWith('/issuetypes'))
+        return new Response(
+          JSON.stringify({ issueTypes: [{ id: '1', name: 'Task', subtask: false }] }),
+        );
+      if (path === '/rest/api/3/issue')
+        return new Response(JSON.stringify({ id: String(++issues), key: `KAN-${issues}` }), {
+          status: 201,
+        });
+      if (path === '/rest/api/3/search/jql') return new Response(JSON.stringify(searchPage));
+      throw new Error(`unexpected Jira call ${path}`);
+    }),
+  );
+  return authorizations;
+}
+
+/** Signs up, connects Jira with its own token, and returns the agent, its CSRF token and user id. */
+async function connectedUser(t: TestApp, name: string) {
+  const agent = request.agent(t.app.getHttpServer());
+  const signUp = await agent
+    .post('/api/v1/auth/signup')
+    .send({ email: `${name}@identityhub.test`, password: 'demo-password-123' })
+    .expect(201);
+  const csrf = cookies(signUp)['XSRF-TOKEN']!.split(';')[0]!.split('=')[1]!;
+  await agent
+    .put('/api/v1/jira/connection')
+    .set('X-XSRF-TOKEN', csrf)
+    .send({ siteUrl: 'acme', email: `${name}@example.com`, apiToken: `${name}-token` })
+    .expect(200);
+  return { agent, csrf, userId: signUp.body.id as string };
+}
+
+function apiKeyFor(t: TestApp, tenantId: string): string {
+  const key = `ihk_${randomBytes(32).toString('base64url')}`;
+  const accountId = `sa-${tenantId}`;
+  t.db
+    .prepare(
+      `INSERT INTO ServiceAccount (id, tenantId, name, scopes) VALUES (?, ?, 'ci', 'findings:create')`,
+    )
+    .run(accountId, tenantId);
+  t.db
+    .prepare(
+      `INSERT INTO ApiKey (id, tenantId, serviceAccountId, prefix, keyHash) VALUES (?, ?, ?, ?, ?)`,
+    )
+    .run(
+      `key-${tenantId}`,
+      tenantId,
+      accountId,
+      key.slice(0, 12),
+      createHash('sha256').update(key).digest('hex'),
     );
-    return authorizations;
-  }
+  return key;
+}
 
-  /** Signs up, connects Jira with its own token, and returns the agent, its CSRF token and user id. */
-  async function connectedUser(t: TestApp, name: string) {
-    const agent = request.agent(t.app.getHttpServer());
-    const signUp = await agent
-      .post('/api/v1/auth/signup')
-      .send({ email: `${name}@identityhub.test`, password: 'demo-password-123' })
-      .expect(201);
-    const csrf = cookies(signUp)['XSRF-TOKEN']!.split(';')[0]!.split('=')[1]!;
-    await agent
-      .put('/api/v1/jira/connection')
-      .set('X-XSRF-TOKEN', csrf)
-      .send({ siteUrl: 'acme', email: `${name}@example.com`, apiToken: `${name}-token` })
-      .expect(200);
-    return { agent, csrf, userId: signUp.body.id as string };
-  }
-
-  function apiKeyFor(t: TestApp, tenantId: string): string {
-    const key = `ihk_${randomBytes(32).toString('base64url')}`;
-    const accountId = `sa-${tenantId}`;
-    t.db
-      .prepare(
-        `INSERT INTO ServiceAccount (id, tenantId, name, scopes) VALUES (?, ?, 'ci', 'findings:create')`,
-      )
-      .run(accountId, tenantId);
-    t.db
-      .prepare(
-        `INSERT INTO ApiKey (id, tenantId, serviceAccountId, prefix, keyHash) VALUES (?, ?, ?, ?, ?)`,
-      )
-      .run(
-        `key-${tenantId}`,
-        tenantId,
-        accountId,
-        key.slice(0, 12),
-        createHash('sha256').update(key).digest('hex'),
-      );
-    return key;
-  }
-
+describe('HTTP API (findings)', () => {
   describe('creating and listing', () => {
     let t: TestApp;
 
@@ -525,5 +526,233 @@ describe('HTTP API (findings)', () => {
       expect(limited.body.type).toBe('rate-limited');
       expect(Number(limited.headers['retry-after'])).toBeGreaterThan(0);
     });
+  });
+});
+
+describe('HTTP API (service accounts)', () => {
+  let t: TestApp;
+
+  beforeAll(async () => {
+    t = await bootApp();
+  });
+
+  afterAll(async () => {
+    await t.close();
+  });
+
+  afterEach(() => vi.unstubAllGlobals());
+
+  const DAY_MS = 24 * 60 * 60 * 1000;
+  // Prisma stores DateTime here as ISO text with "+00:00"; a number would compare wrongly in SQLite.
+  const setKeyExpiry = (keyId: string, date: Date) =>
+    t.db
+      .prepare('UPDATE ApiKey SET expiresAt = ? WHERE id = ?')
+      .run(date.toISOString().replace('Z', '+00:00'), keyId);
+
+  const createFinding = (key: string) =>
+    request(t.app.getHttpServer())
+      .post('/api/v1/findings')
+      .set('Authorization', `Bearer ${key}`)
+      .send(finding);
+
+  it('runs the whole key lifecycle: create, use, see lastUsedAt, revoke → 401', async () => {
+    stubJiraSite();
+    const { agent, csrf } = await connectedUser(t, 'ivy');
+
+    const created = await agent
+      .post('/api/v1/service-accounts')
+      .set('X-XSRF-TOKEN', csrf)
+      .send({ name: 'ci-pipeline' })
+      .expect(201);
+    expect(created.headers['cache-control']).toBe('no-store');
+    const { serviceAccountId, plaintextKey, key } = created.body;
+    expect(plaintextKey).toMatch(/^ihk_/);
+
+    await createFinding(plaintextKey).expect(201);
+
+    const listed = await agent.get('/api/v1/service-accounts').expect(200);
+    expect(JSON.stringify(listed.body)).not.toContain(plaintextKey);
+    expect(listed.body[0].keys[0]).toMatchObject({ id: key.id, prefix: plaintextKey.slice(0, 12) });
+    expect(listed.body[0].keys[0].lastUsedAt).toBeDefined();
+
+    await agent
+      .delete(`/api/v1/service-accounts/${serviceAccountId}/keys/${key.id}`)
+      .set('X-XSRF-TOKEN', csrf)
+      .expect(204);
+    expect((await createFinding(plaintextKey).expect(401)).body.type).toBe('invalid-api-key');
+  });
+
+  it('adds a rotation key with no-store, and rejects an expired key', async () => {
+    stubJiraSite();
+    const { agent, csrf } = await connectedUser(t, 'jack');
+    const { serviceAccountId } = (
+      await agent
+        .post('/api/v1/service-accounts')
+        .set('X-XSRF-TOKEN', csrf)
+        .send({ name: 'ci', expiresInDays: 30 })
+        .expect(201)
+    ).body;
+
+    const rotation = await agent
+      .post(`/api/v1/service-accounts/${serviceAccountId}/keys`)
+      .set('X-XSRF-TOKEN', csrf)
+      .send({})
+      .expect(201);
+    expect(rotation.headers['cache-control']).toBe('no-store');
+
+    setKeyExpiry(rotation.body.key.id, new Date(Date.now() - DAY_MS));
+    expect((await createFinding(rotation.body.plaintextKey).expect(401)).body.type).toBe(
+      'invalid-api-key',
+    );
+  });
+
+  it('requires CSRF on create and revoke, and validates the body', async () => {
+    stubJiraSite();
+    const { agent, csrf } = await connectedUser(t, 'kim');
+
+    expect(
+      (await agent.post('/api/v1/service-accounts').send({ name: 'ci' }).expect(403)).body.type,
+    ).toBe('csrf-check-failed');
+    const { serviceAccountId } = (
+      await agent
+        .post('/api/v1/service-accounts')
+        .set('X-XSRF-TOKEN', csrf)
+        .send({ name: 'ci' })
+        .expect(201)
+    ).body;
+    expect(
+      (await agent.delete(`/api/v1/service-accounts/${serviceAccountId}`).expect(403)).body.type,
+    ).toBe('csrf-check-failed');
+
+    const invalid = await agent
+      .post('/api/v1/service-accounts')
+      .set('X-XSRF-TOKEN', csrf)
+      .send({ name: '-bad', expiresInDays: 0 })
+      .expect(400);
+    expect(invalid.body.errors.map((e: { field: string }) => e.field).sort()).toEqual([
+      'expiresInDays',
+      'name',
+    ]);
+  });
+
+  type Agent = Awaited<ReturnType<typeof connectedUser>>;
+  const createAccount = async (user: Agent, name: string) =>
+    (
+      await user.agent
+        .post('/api/v1/service-accounts')
+        .set('X-XSRF-TOKEN', user.csrf)
+        .send({ name })
+        .expect(201)
+    ).body as { serviceAccountId: string; plaintextKey: string; key: { id: string } };
+  const addKey = (user: Agent, accountId: string) =>
+    user.agent
+      .post(`/api/v1/service-accounts/${accountId}/keys`)
+      .set('X-XSRF-TOKEN', user.csrf)
+      .send({});
+  const keyCount = (accountId: string) =>
+    (
+      t.db
+        .prepare('SELECT COUNT(*) AS n FROM ApiKey WHERE serviceAccountId = ?')
+        .get(accountId) as { n: number }
+    ).n;
+
+  it('enforces the 2-active-key limit in the database, not counting expired keys (S4d)', async () => {
+    stubJiraSite();
+    const user = await connectedUser(t, 'nora');
+    const { serviceAccountId } = await createAccount(user, 'ci');
+    const second = (await addKey(user, serviceAccountId).expect(201)).body as {
+      key: { id: string };
+    };
+
+    expect((await addKey(user, serviceAccountId).expect(409)).body.type).toBe('key-limit-reached');
+    expect(keyCount(serviceAccountId)).toBe(2);
+
+    // Still active tomorrow: the date comparison must keep counting it.
+    setKeyExpiry(second.key.id, new Date(Date.now() + DAY_MS));
+    expect((await addKey(user, serviceAccountId).expect(409)).body.type).toBe('key-limit-reached');
+
+    setKeyExpiry(second.key.id, new Date(Date.now() - DAY_MS));
+    await addKey(user, serviceAccountId).expect(201);
+  });
+
+  it('revokes every key of an account when the account is revoked', async () => {
+    stubJiraSite();
+    const user = await connectedUser(t, 'otto');
+    const { serviceAccountId, plaintextKey } = await createAccount(user, 'ci');
+    const second = (await addKey(user, serviceAccountId).expect(201)).body as {
+      plaintextKey: string;
+    };
+
+    await user.agent
+      .delete(`/api/v1/service-accounts/${serviceAccountId}`)
+      .set('X-XSRF-TOKEN', user.csrf)
+      .expect(204);
+    for (const key of [plaintextKey, second.plaintextKey]) {
+      expect((await createFinding(key).expect(401)).body.type).toBe('invalid-api-key');
+    }
+  });
+
+  it('scopes the key routes to the owner: another user can neither add nor revoke keys', async () => {
+    stubJiraSite();
+    const owner = await connectedUser(t, 'pia');
+    const other = await connectedUser(t, 'quinn');
+    const { serviceAccountId, plaintextKey, key } = await createAccount(owner, 'ci');
+
+    await addKey(other, serviceAccountId).expect(404);
+    expect(keyCount(serviceAccountId)).toBe(1);
+    await other.agent
+      .delete(`/api/v1/service-accounts/${serviceAccountId}/keys/${key.id}`)
+      .set('X-XSRF-TOKEN', other.csrf)
+      .expect(404);
+    await createFinding(plaintextKey).expect(201);
+  });
+
+  it('refuses the name of a revoked account with the S4h message', async () => {
+    stubJiraSite();
+    const user = await connectedUser(t, 'rosa');
+    const { serviceAccountId } = await createAccount(user, 'ci');
+    await user.agent
+      .delete(`/api/v1/service-accounts/${serviceAccountId}`)
+      .set('X-XSRF-TOKEN', user.csrf)
+      .expect(204);
+
+    const again = await user.agent
+      .post('/api/v1/service-accounts')
+      .set('X-XSRF-TOKEN', user.csrf)
+      .send({ name: 'ci' })
+      .expect(409);
+    expect(again.body).toMatchObject({
+      type: 'name-taken',
+      title: 'You revoked a service account with this name earlier',
+    });
+  });
+
+  it('keeps accounts per tenant: another user gets 404, and API keys cannot manage keys', async () => {
+    stubJiraSite();
+    const lena = await connectedUser(t, 'lena');
+    const max = await connectedUser(t, 'max');
+    const { serviceAccountId, plaintextKey } = (
+      await lena.agent
+        .post('/api/v1/service-accounts')
+        .set('X-XSRF-TOKEN', lena.csrf)
+        .send({ name: 'ci' })
+        .expect(201)
+    ).body;
+
+    await max.agent
+      .delete(`/api/v1/service-accounts/${serviceAccountId}`)
+      .set('X-XSRF-TOKEN', max.csrf)
+      .expect(404);
+    await max.agent.get('/api/v1/service-accounts').expect(200, []);
+
+    const asKey = await request(t.app.getHttpServer())
+      .get('/api/v1/service-accounts')
+      .set('Authorization', `Bearer ${plaintextKey}`)
+      .expect(403);
+    expect(asKey.body.type).toBe('forbidden');
+    await lena.agent
+      .delete(`/api/v1/service-accounts/${serviceAccountId}`)
+      .set('X-XSRF-TOKEN', lena.csrf)
+      .expect(204);
   });
 });

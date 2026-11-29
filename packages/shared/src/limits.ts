@@ -8,6 +8,9 @@ export const LIMITS = {
   passwordMin: 12,
   passwordMax: 128,
   serviceAccountNameMax: 80,
+  activeKeysPerAccount: 2,
+  keyExpiryDefaultDays: 90,
+  keyExpiryMaxDays: 365,
   idempotencyKeyMax: 128,
   jiraTokenMax: 512,
   siteUrlMax: 200,
@@ -22,6 +25,8 @@ export const LIMITS = {
  * or underscores. Checked before a key is ever placed in JQL.
  */
 export const PROJECT_KEY_PATTERN = /^[A-Z][A-Z0-9_]{1,9}$/;
+
+export const SERVICE_ACCOUNT_NAME_PATTERN = /^[A-Za-z0-9][A-Za-z0-9 ._-]*$/;
 
 /** A Jira issue id as accepted by `reconcile` on the list (decision R7a). */
 export const ISSUE_ID_PATTERN = /^\d{1,15}$/;
