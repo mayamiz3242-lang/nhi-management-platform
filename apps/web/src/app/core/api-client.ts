@@ -2,6 +2,9 @@ import { HttpClient, HttpParams } from '@angular/common/http';
 import { Injectable, inject } from '@angular/core';
 import type {
   ConnectJiraRequest,
+  CreatedApiKey,
+  CreateServiceAccountRequest,
+  ServiceAccount,
   CreatedFinding,
   CreateFindingRequest,
   CredentialsRequest,
@@ -70,6 +73,39 @@ export class ApiClient {
       this.http.post<CreatedFinding>(`${API}/findings`, body, {
         headers: { 'Idempotency-Key': idempotencyKey },
       }),
+    );
+  }
+
+  listServiceAccounts(): Promise<ServiceAccount[]> {
+    return firstValueFrom(this.http.get<ServiceAccount[]>(`${API}/service-accounts`));
+  }
+
+  createServiceAccount(body: CreateServiceAccountRequest): Promise<CreatedApiKey> {
+    return firstValueFrom(this.http.post<CreatedApiKey>(`${API}/service-accounts`, body));
+  }
+
+  addApiKey(serviceAccountId: string, expiresInDays: number): Promise<CreatedApiKey> {
+    return firstValueFrom(
+      this.http.post<CreatedApiKey>(
+        `${API}/service-accounts/${encodeURIComponent(serviceAccountId)}/keys`,
+        {
+          expiresInDays,
+        },
+      ),
+    );
+  }
+
+  revokeApiKey(serviceAccountId: string, keyId: string): Promise<void> {
+    return firstValueFrom(
+      this.http.delete<void>(
+        `${API}/service-accounts/${encodeURIComponent(serviceAccountId)}/keys/${encodeURIComponent(keyId)}`,
+      ),
+    );
+  }
+
+  revokeServiceAccount(serviceAccountId: string): Promise<void> {
+    return firstValueFrom(
+      this.http.delete<void>(`${API}/service-accounts/${encodeURIComponent(serviceAccountId)}`),
     );
   }
 

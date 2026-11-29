@@ -13,6 +13,9 @@ export const ICONS = [
   'check_circle',
   'arrow_downward',
   'arrow_upward',
+  'content_copy',
+  'warning',
+  'key',
 ] as const;
 
 export type IconName = (typeof ICONS)[number];

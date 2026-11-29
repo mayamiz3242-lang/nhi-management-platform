@@ -32,6 +32,14 @@ export const routes: Routes = [
           import('./features/jira/jira-settings-page').then((m) => m.JiraSettingsPage),
         title: 'Jira connection · IdentityHub',
       },
+      {
+        path: 'settings/service-accounts',
+        loadComponent: () =>
+          import('./features/service-accounts/service-accounts-page').then(
+            (m) => m.ServiceAccountsPage,
+          ),
+        title: 'Service accounts · IdentityHub',
+      },
     ],
   },
   { path: '**', redirectTo: '' },
