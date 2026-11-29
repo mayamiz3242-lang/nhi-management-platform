@@ -1,0 +1,42 @@
+{
+  "name": "identityhub",
+  "version": "0.1.0",
+  "private": true,
+  "description": "IdentityHub PoC: report Non-Human Identity findings to Jira from the UI or a REST API.",
+  "type": "module",
+  "workspaces": [
+    "packages/shared",
+    "apps/api",
+    "apps/web"
+  ],
+  "engines": {
+    "node": ">=22.12"
+  },
+  "scripts": {
+    "setup": "node scripts/setup.mjs",
+    "build": "npm run build -w @identityhub/shared && npm run build -w @identityhub/api && npm run build -w @identityhub/web",
+    "start": "npm run setup && npm run build && npm run start:prod -w @identityhub/api",
+    "dev": "npm run setup && npm run build -w @identityhub/shared && concurrently -k -n shared,api,web -c gray,blue,magenta \"npm run watch -w @identityhub/shared\" \"npm run start:dev -w @identityhub/api\" \"npm run start -w @identityhub/web\"",
+    "test": "npm run build -w @identityhub/shared && npm test -w @identityhub/api && npm test -w @identityhub/web",
+    "lint": "oxlint --type-aware apps/api/src apps/web/src packages/shared/src",
+    "format": "prettier --write .",
+    "format:check": "prettier --check ."
+  },
+  "devDependencies": {
+    "concurrently": "^9.2.1",
+    "oxlint": "^1.58.0",
+    "oxlint-tsgolint": "^7.0.2001",
+    "prettier": "^3.8.1"
+  },
+  "allowScripts": {
+    "@prisma/engines@7.10.1": true,
+    "argon2@0.45.2": true,
+    "better-sqlite3@12.11.1": true,
+    "esbuild@0.28.2": true,
+    "prisma@7.10.1": true,
+    "@parcel/watcher@2.6.0": true,
+    "lmdb@3.5.9": true,
+    "msgpackr-extract@3.0.7": true,
+    "@scarf/scarf": false
+  }
+}
