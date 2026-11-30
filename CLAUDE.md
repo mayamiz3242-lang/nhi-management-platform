@@ -26,7 +26,7 @@ Reviewers grade **code architecture, frontend craft, security (multi-tenancy, cr
 3. A recent-tickets view: the app-created tickets in the selected project, with title, creation time and a link that opens the Jira issue in a new tab. The mockup adds Severity and Status columns, pagination, a Refresh link, and states: **Loading = skeleton rows (no spinner)**, **Empty = "no tickets yet" pointing at the form**, **Error = keep the last list and mark it stale**.
 4. A REST endpoint for scanners and CI/CD: REST conventions, an API key, correct status codes and messages, input validation.
 5. Runs with as little friction as possible. Submission includes setup instructions, decisions, assumptions, and what isn't done.
-6. Bonus (only if the core is finished early, B1): "NHI Blog Digest". Take the latest oasis.security/blog post, summarize it with AI, and create a Jira ticket.
+6. Bonus "NHI Blog Digest" (take the latest oasis.security/blog post, summarize it with AI, create a Jira ticket): **not built** (B1); the intended design is in TECH_SPEC §14.
 
 ## Commands
 
@@ -44,7 +44,7 @@ npm run setup      # idempotent: creates .env with generated secrets, prisma gen
 
 - Single API test: `npm test -w @identityhub/api -- src/path/to/file.spec.ts`.
 - New migration: `cd apps/api && npx prisma migrate dev --name <name>`. The Prisma client is generated into `apps/api/src/generated/prisma` (gitignored; never edit it).
-- CI (`.github/workflows/ci.yml`) runs `npm ci → setup → format:check → lint → test → build`. Keep all of these passing.
+- CI (`.github/workflows/ci.yml`) runs `npm ci → setup → format:check → lint → test → build` on Node 22 and 24 (K3d). Keep all of these passing.
 - Demo users (seeded, local test values): see `apps/api/prisma/seed.ts`.
 
 ## Layout
@@ -96,19 +96,19 @@ At runtime there is one origin (A7): `npm start` builds Angular and Nest serves 
 - Every created issue gets the label `identityhub` (`APP_LABEL`) and a `severity-<level>` label.
 - The recent list uses `/rest/api/3/search/jql` with `project = X AND labels = identityhub ORDER BY created DESC`, 10 per page, paged with `nextPageToken`. "Previous" works from a stack of tokens already seen. Sorting is server-side on Created only.
 - Validate a project key against `PROJECT_KEY_PATTERN` before it goes into JQL.
-- Issue type: `Task`, otherwise the first standard non-subtask type. Projects with required custom fields get a clear error that names those fields.
+- Issue type: `Task` (matched on `untranslatedName`), otherwise the first type with `hierarchyLevel` 0; never an Epic or a sub-task (P11a, P11b). Projects with required custom fields get a clear error that names those fields.
 - `FindingRecord` is our per-tenant audit trail (source: user / service account / automation) and backs idempotent replays.
 
 **Frontend (K1a, K1b, P4, P8, P9, U3, U5).**
 
-- Each feature has a signals-based store service with an explicit status state machine (idle / loading / loaded / empty / error / stale). Components stay thin.
+- Each feature has a signals-based store service with an explicit status state machine (idle / loading / ready / empty / error / stale). Components stay thin. User-scoped stores reset when the user changes, through `resetOnUserChange()` (T1a).
 - Every async surface handles loading, empty, error and disabled states, not just success.
 - Recent list:
   - first load shows skeleton rows;
   - a refresh failure keeps the old rows, dimmed, with "Couldn't refresh – showing results from HH:MM · Retry";
   - a first-load failure shows an error with Retry.
-- After a create: a toast with a link to the issue, the form resets, and page 1 reloads. Refresh is otherwise manual.
-- The last selected project is kept in localStorage, wrapped in try/catch so the app works without it.
+- After a create: a snackbar with a link to the issue, the form resets, and page 1 reloads with `reconcile=<issueId>` (R7a). Refresh is otherwise manual.
+- The last selected project is kept in localStorage per user and Jira site (P9a), wrapped in try/catch so the app works without it.
 - Times are relative, with the absolute time on hover. Keyboard/ARIA basics, laptop-width layout, no dark mode.
 - The browser never talks to Jira directly. Everything goes through `/api/v1`.
 
@@ -119,8 +119,8 @@ At runtime there is one origin (A7): `npm start` builds Angular and Nest serves 
 - Prettier: single quotes, trailing commas, print width 100.
 - Nest: one folder per feature (`controller`, `service`, `repository`, `dto`). Data access goes only through tenant-scoped repositories that wrap `PrismaService.client`. Config comes from `loadAppConfig()` / the `APP_CONFIG` token, not from scattered `process.env` reads.
 - Comments follow the "Comment sparingly" rule above: function docs and unclear lines only, explaining _why_.
-- Tests (K2) are targeted, not exhaustive. Backend: tenant scoping, the API-key guard (missing / invalid / revoked / expired / wrong scope), Jira error mapping, the ADF builder, redaction, DTO validation. Frontend: recent-list store states. No E2E.
+- Tests (K2) are targeted, not exhaustive. Backend: tenant scoping, the API-key guard (missing / invalid / revoked / expired / wrong scope), Jira error mapping, the ADF builder, redaction, DTO validation, plus one HTTP-level suite against a real SQLite file. Frontend: the stores' state machines, the interceptor, guards and forms. No E2E. No test may reach the network: `apps/api/src/test/block-network.ts` makes an unstubbed `fetch` throw (K2a).
 
 ## Out of scope (documented, don't build without asking)
 
-OAuth 3LO, orgs/roles/multi-membership, password reset and email verification, multiple Jira sites per user, dynamic required custom fields, user-selectable issue type, sorting by Severity/Status, polling, dark mode, Jira Server/Data Center. The approximate total count ("≈27") is deferred (see the note under P3).
+The bonus (B1), OAuth 3LO, orgs/roles/multi-membership, password reset and email verification, multiple Jira sites per user, dynamic required custom fields, user-selectable issue type, sorting by Severity/Status, polling, dark mode, Jira Server/Data Center. The approximate total count ("≈27") is deferred (see the note under P3).

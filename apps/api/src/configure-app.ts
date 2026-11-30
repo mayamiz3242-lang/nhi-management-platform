@@ -23,7 +23,9 @@ export function configureApp(app: NestExpressApplication, config: AppConfig): vo
 
   const openApi = new DocumentBuilder()
     .setTitle('IdentityHub API')
-    .setDescription('Report Non-Human Identity findings to Jira. See docs/TECH_SPEC.md §6.')
+    .setDescription(
+      'Report Non-Human Identity findings to Jira. Every status code and error type is listed in docs/TECH_SPEC.md §6.',
+    )
     .setVersion('1')
     .addCookieAuth(SESSION_COOKIE)
     .addBearerAuth({

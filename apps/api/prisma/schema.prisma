@@ -87,7 +87,7 @@ model FindingRecord {
   status         String // PENDING while the Jira call runs, then CREATED or FAILED
   issueKey       String?
   idempotencyKey String?
-  requestHash    String // sha256 of the normalised request body; a replay with another body is rejected
+  requestHash    String // sha256 of the normalized, redacted content (A4c); a replay with another body is rejected
   createdAt      DateTime @default(now())
   updatedAt      DateTime @updatedAt
 

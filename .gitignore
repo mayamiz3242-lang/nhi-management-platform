@@ -12,5 +12,5 @@ apps/api/data/
 apps/api/src/generated/
 
 # Local tool settings
-.claude/settings.local.json
+.claude/
 *.tsbuildinfo

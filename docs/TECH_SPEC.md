@@ -2,7 +2,7 @@
 
 > Companion to [`DECISIONS.md`](DECISIONS.md). That document says **what** was decided and **why**; this one says **how** the system works. Decision IDs (e.g. `S1`, `T1`) link the two.
 >
-> Status: design baseline, written before implementation. Sections are updated if implementation forces a change, and every such change also gets a row in the decision log.
+> Status: matches the implementation at submission (2026-11-29). It was written before the code and updated whenever the implementation changed something; each such change also has a row in the decision log.
 
 ## Contents
 
@@ -19,7 +19,7 @@
 11. [Testing strategy](#11-testing-strategy)
 12. [Scaling and evolution](#12-scaling-and-evolution)
 13. [Known limitations](#13-known-limitations)
-14. [Bonus: NHI Blog Digest (deferred)](#14-bonus-nhi-blog-digest-deferred)
+14. [Bonus: NHI Blog Digest (not built)](#14-bonus-nhi-blog-digest-not-built)
 
 ---
 
@@ -104,16 +104,18 @@ apps/
       service-accounts/      machine identities, API keys, key authentication
   web/                       Angular SPA
     src/app/
-      core/                  HTTP interceptors, auth store, route guards, error mapping
+      core/                  API client, error interceptor, auth store and guards, user-scope reset, icons
       features/auth/         login, sign-up pages
-      features/jira/         connect / status / disconnect
-      features/findings/     project picker, finding form, recent tickets table + store
-      features/service-accounts/  list, create (key shown once), revoke
-      shared/ui/             severity badge, status pill, skeleton rows, relative-time pipe
+      features/jira/         connection store, connect / status / disconnect
+      features/findings/     project picker + store, finding form, recent findings table + store
+      features/service-accounts/  store, list, create, show-once key dialog, add / revoke keys
+      shared/                form-error helpers, clock; ui/: error banner, confirm dialog, severity badge,
+                             status pill, relative-time pipe
 packages/
   shared/                    enums, request/response types, validation limits
 scripts/setup.mjs            creates .env, runs migrations and seed (idempotent)
-docs/                        DECISIONS.md, TECH_SPEC.md
+docs/                        DECISIONS.md, TECH_SPEC.md, images/ (README screenshots)
+apps/web/public/icons/       the SVG icons (U8a)
 ```
 
 ### 2.4 Backend request pipeline
@@ -166,7 +168,13 @@ A service account belongs to its owner's tenant. So when an API key creates a fi
 2. Make `TenantContext` resolve `tenantId = user.orgId`.
 3. Backfill one organization per existing user and rewrite `tenantId` values.
 
-Queries, guards and repositories stay the same. Org-level sharing rules (e.g. a shared service account) are new features layered on top.
+What that covers, and what it doesn't:
+
+- **Tenant-scoped data** (service accounts, finding records) keeps working through `TenantContext`, with no query changes.
+- **Credentials don't.** A Jira connection belongs to a person: with `JiraConnection.tenantId` unique, an org would end up sharing one member's Jira token, which lets members act with permissions they don't have (the privilege-escalation risk in the T1 notes of `DECISIONS.md`). So `JiraConnection` gets a `userId` (unique per user, still carrying `tenantId`) and is looked up by the acting user.
+- **Service accounts** no longer have a single owner whose connection they use. They get a `createdByUserId` and either use that user's connection (today's S4 behaviour) or, as the production path, an org-level bot connection (§12 item 7).
+
+Other org-level sharing rules are new features layered on top.
 
 ---
 
@@ -174,22 +182,22 @@ Queries, guards and repositories stay the same. Org-level sharing rules (e.g. a 
 
 ### 4.1 Threats and mitigations
 
-| Threat                                               | Mitigation                                                                                                                            | Decision |
-| ---------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------- | -------- |
-| Session theft through XSS                            | Session id in an `HttpOnly` cookie that JavaScript can't read. CSP via helmet                                                         | S1, S6   |
-| CSRF                                                 | `SameSite=Lax` + double-submit token checked against the server-side session on every state-changing request                          | S1       |
-| Session fixation                                     | A new session id is issued on every login, and any previous one is deleted                                                            | S1       |
-| Stolen DB → usable sessions or keys                  | Only SHA-256 hashes of session tokens and API keys are stored                                                                         | S1, S4   |
-| Stolen DB → Jira access                              | Jira tokens encrypted with AES-256-GCM. The key lives outside the DB (env var; KMS in production)                                     | S3       |
-| Password guessing                                    | argon2id hashes, 10 attempts/min/IP on credential endpoints, the same response and similar timing for unknown email vs wrong password | S1b, S6  |
-| Cross-tenant reads/writes (IDOR)                     | Tenant-scoped repositories; every lookup by id includes `tenantId`                                                                    | T1       |
-| Mass assignment (`tenantId` in a body)               | Global ValidationPipe with `whitelist` + `forbidNonWhitelisted`                                                                       | S6       |
-| One user's request running with another's Jira token | A `JiraClient` is built per call from the caller's credentials. No singleton, no shared cache                                         | T2.1     |
-| SSRF through the Jira site URL                       | Site URL must match `https://<name>.atlassian.net`. Fetches don't follow redirects                                                    | §7.1     |
-| JQL injection through the project key                | Key must match `^[A-Z][A-Z0-9_]{1,9}$` before going into JQL, and is quoted                                                           | §7.4     |
-| Secrets pasted into findings, spreading through Jira | Server-side redaction of known secret patterns in every text field, before anything is sent                                           | S5       |
-| Abuse of the public API                              | Scoped, revocable, expiring keys. Rate limiting. Idempotency keys stop duplicates from retries                                        | S4, S6   |
-| Leaking internals in errors                          | Unknown errors become a generic 500 Problem Details. The stack trace goes to the server log only                                      | A9       |
+| Threat                                               | Mitigation                                                                                                                                                                                       | Decision |
+| ---------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | -------- |
+| Session theft through XSS                            | Session id in an `HttpOnly` cookie that JavaScript can't read. CSP via helmet                                                                                                                    | S1, S6   |
+| CSRF                                                 | `SameSite=Lax` + a synchronizer token: stored in the session, sent to the browser in a readable cookie, echoed in a header, and compared with the session's copy on every state-changing request | S1       |
+| Session fixation                                     | A new session id is issued on every login, and any previous one is deleted                                                                                                                       | S1       |
+| Stolen DB → usable sessions or keys                  | Only SHA-256 hashes of session tokens and API keys are stored                                                                                                                                    | S1, S4   |
+| Stolen DB → Jira access                              | Jira tokens encrypted with AES-256-GCM. The key lives outside the DB (env var; KMS in production)                                                                                                | S3       |
+| Password guessing                                    | argon2id hashes, 10 attempts/min/IP on credential endpoints, the same response and similar timing for unknown email vs wrong password                                                            | S1b, S6  |
+| Cross-tenant reads/writes (IDOR)                     | Tenant-scoped repositories; every lookup by id includes `tenantId`                                                                                                                               | T1       |
+| Mass assignment (`tenantId` in a body)               | Global ValidationPipe with `whitelist` + `forbidNonWhitelisted`                                                                                                                                  | S6       |
+| One user's request running with another's Jira token | A `JiraClient` is built per call from the caller's credentials. No singleton, no shared cache                                                                                                    | T2.1     |
+| SSRF through the Jira site URL                       | Site URL must match `https://<name>.atlassian.net`. Fetches don't follow redirects                                                                                                               | §7.1     |
+| JQL injection through the project key                | Key must match `^[A-Z][A-Z0-9_]{1,9}$` before going into JQL, and is quoted                                                                                                                      | §7.4     |
+| Secrets pasted into findings, spreading through Jira | Server-side redaction of known secret patterns in every text field, before anything is sent                                                                                                      | S5       |
+| Abuse of the public API                              | Scoped, revocable, expiring keys. Rate limiting. Idempotency keys stop duplicates from retries                                                                                                   | S4, S6   |
+| Leaking internals in errors                          | Unknown errors become a generic 500 Problem Details. The stack trace goes to the server log only                                                                                                 | A9       |
 
 ### 4.2 Sessions (S1)
 
@@ -200,6 +208,8 @@ Queries, guards and repositories stay the same. Org-level sharing rules (e.g. a 
 - **Multiple sessions per user** (several tabs, devices) are allowed.
 
 ### 4.3 CSRF
+
+A **synchronizer token**: the server keeps the token in the session and compares the header against that copy. (It is delivered in a cookie, but this isn't the cookie-to-header "double-submit" pattern, because the server never trusts the cookie's value.)
 
 - **Cookie `XSRF-TOKEN`:** readable by JavaScript, holds the session's `csrfToken`. Set at login and sign-up.
 - **Angular** automatically copies it into the `X-XSRF-TOKEN` header on state-changing requests. This is the default `HttpClient` XSRF support.
@@ -299,7 +309,7 @@ erDiagram
 ### 6.1 Conventions
 
 - **Base path** `/api/v1` (A8). JSON request and response bodies.
-- **Interactive OpenAPI docs** at `/api/docs`.
+- **Interactive OpenAPI docs** at `/api/docs`. For `POST /findings` and `GET /findings` they list every response status, with the Problem Details schema for errors (a Swagger-only class, `problem-details.schema.ts`); the other endpoints document their requests only.
 - **Errors** are `application/problem+json` (A9):
   ```json
   {
@@ -623,13 +633,13 @@ When Jira isn't connected, the Findings page shows a call to action: "Connect Ji
 
 ### 9.4 UI states (U1)
 
-| Surface          | Loading                              | Empty                                                    | Error                                                                                                                                                                                         | Success                                                                                              |
-| ---------------- | ------------------------------------ | -------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------- |
-| Recent findings  | Skeleton rows (no spinner)           | "No findings yet. Use the form to report the first one." | No rows: message + Retry. Rows: rows kept and dimmed, banner "Couldn't refresh – showing results from HH:MM · Retry" (P4)                                                                     | Table + pagination                                                                                   |
-| Project picker   | Inline progress in the autocomplete  | "No projects you can create issues in"                   | Inline error + retry                                                                                                                                                                          | Options; a typed key is validated on blur                                                            |
-| Finding form     | Submit button disabled + "Creating…" | —                                                        | Field errors on the matching fields from Problem Details `errors[]`; other errors in a banner above the form                                                                                  | Toast "Created NHI-42 · Open in Jira ↗" (+ "masked N secrets"), form reset, list reloads page 1 (P8) |
-| Jira connect     | Button "Verifying…"                  | Connect form                                             | Mapped message ("Jira didn't accept…")                                                                                                                                                        | Connected card with site and display name                                                            |
-| Service accounts | Skeleton cards                       | "No service accounts yet" + what they're for             | List error with nothing shown: banner + Retry; a failed reload keeps the accounts, with banner + Retry above them. Create: field error (name) or banner. Add / revoke: banner on that account | Show-once key dialog; the list reloads                                                               |
+| Surface          | Loading                              | Empty                                                    | Error                                                                                                                                                                                                                                                                                           | Success                                                                                                                              |
+| ---------------- | ------------------------------------ | -------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
+| Recent findings  | Skeleton rows (no spinner)           | "No findings yet. Use the form to report the first one." | No rows: message + Retry. Rows: rows kept and dimmed, banner "Couldn't refresh – showing results from HH:MM · Retry" (P4). Project no longer available (`jira-project-not-found` / `jira-forbidden`): selection cleared, reason shown at the picker with "Pick another project", no Retry (P9a) | Table + pagination                                                                                                                   |
+| Project picker   | Inline progress in the autocomplete  | "No projects you can create issues in"                   | Inline error + retry                                                                                                                                                                                                                                                                            | Options; a typed key is checked on Enter                                                                                             |
+| Finding form     | Submit button disabled + "Creating…" | —                                                        | Field errors on the matching fields from Problem Details `errors[]`; other errors in a banner above the form                                                                                                                                                                                    | Snackbar "Created NHI-42 · Open in Jira" (+ "masked N secrets"; "Already created" on a replay), form reset, list reloads page 1 (P8) |
+| Jira connect     | Button "Verifying…"                  | Connect form                                             | Mapped message ("Jira didn't accept…")                                                                                                                                                                                                                                                          | Connected card with site and display name                                                                                            |
+| Service accounts | Skeleton cards                       | "No service accounts yet" + what they're for             | List error with nothing shown: banner + Retry; a failed reload keeps the accounts, with banner + Retry above them. Create: field error (name) or banner. Add / revoke: banner on that account                                                                                                   | Show-once key dialog; the list reloads                                                                                               |
 
 - **Severity** is a colored badge. **Created** is relative time ("3 minutes ago") with the absolute time on hover (U3). Relative times take `now` from a root `Clock` that ticks once a minute and is moved forward after each list load, so they stay current (U3a).
 - **The project picker checks a typed key on Enter only**, not on blur, and ignores the answer if the user picked another project meanwhile. Leaving the field puts the selected project's name back, without calling Jira.
@@ -650,7 +660,7 @@ When Jira isn't connected, the Findings page shows a call to action: "Connect Ji
 ### 9.6 Accessibility (U5)
 
 - Every control has a label.
-- Errors are linked with `aria-describedby`; toasts use a live region.
+- Errors are linked with `aria-describedby`; snackbars use a live region; the add-key limit text is linked to the disabled button.
 - The table uses semantic `<table>` markup. Sortable headers expose `aria-sort`.
 - Full keyboard navigation.
 
@@ -680,22 +690,22 @@ When Jira isn't connected, the Findings page shows a call to action: "Connect Ji
 
 Unit tests (Vitest in both apps) focus on the places where a bug would be a security or correctness problem:
 
-| Area                           | What's tested                                                                                                                                                                                                                                                                                                                                                                                                    |
-| ------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Tenancy                        | Repositories scope every query by the current tenant. Another tenant's service account → 404. No principal → error                                                                                                                                                                                                                                                                                               |
-| AuthGuard                      | Public routes; missing, expired or idle session → 401; CSRF missing or mismatched → 403; bad key → 401 (even with a valid session cookie, no fallback); valid key on a route without `@AllowApiKey` or without the scope → 403; `bearer` in any case                                                                                                                                                             |
-| API key authenticator          | Wrong prefix, unknown, revoked, revoked service account, expired → rejected; valid key → principal with the service account's tenant; `lastUsedAt` refreshed at most once a minute                                                                                                                                                                                                                               |
-| Sessions                       | Token hashed at rest; idle and absolute expiry; logout removes the row; expired and idle sessions cleaned up when a session starts                                                                                                                                                                                                                                                                               |
-| Crypto                         | Encrypt/decrypt round trip; tampered ciphertext rejected; wrong key rejected                                                                                                                                                                                                                                                                                                                                     |
-| Tenant context                 | Concurrent requests never see each other's principal                                                                                                                                                                                                                                                                                                                                                             |
-| Jira error mapping             | Every row of §7.5                                                                                                                                                                                                                                                                                                                                                                                                |
-| ADF builder                    | Table rows, optional fields left out, user text as plain text nodes                                                                                                                                                                                                                                                                                                                                              |
-| Redaction                      | Each pattern in §4.6; text without secrets left unchanged; count is correct                                                                                                                                                                                                                                                                                                                                      |
-| Validation                     | Unknown fields rejected (`tenantId` → "Unknown field"); limits enforced with readable messages                                                                                                                                                                                                                                                                                                                   |
-| Findings service               | Exact create payload (labels, issue type per P11a, ADF, redaction, reporter); no usable type / required fields / labels not allowed → 422; not connected → 409 with no record; idempotency: replay, different body, in progress, retry after FAILED, concurrent insert; list: exact JQL, mapping, paging, sort order                                                                                             |
-| Findings rate limit            | 30 per minute per caller, counted separately for each user and service account                                                                                                                                                                                                                                                                                                                                   |
-| Service accounts               | Plaintext returned once and only its hash stored; 90-day default and chosen expiry; list without plaintext or hash; name-taken wording (active and revoked); the service's reaction to the key limit and to an inactive account; unknown ids → 404. The queries themselves (key limit with expired keys, revoke cascade, tenant scoping of the key routes) are tested against the real database in the HTTP test |
-| Frontend `RecentFindingsStore` | Loading → ready; empty; error with no rows; error with rows → stale; out-of-order responses ignored; pagination token stack                                                                                                                                                                                                                                                                                      |
+| Area                  | What's tested                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
+| --------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Tenancy               | Repositories scope every query by the current tenant. Another tenant's service account → 404. No principal → error                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
+| AuthGuard             | Public routes; missing, expired or idle session → 401; CSRF missing or mismatched → 403; bad key → 401 (even with a valid session cookie, no fallback); valid key on a route without `@AllowApiKey` or without the scope → 403; `bearer` in any case                                                                                                                                                                                                                                                                                                                         |
+| API key authenticator | Wrong prefix, unknown, revoked, revoked service account, expired → rejected; valid key → principal with the service account's tenant; `lastUsedAt` refreshed at most once a minute                                                                                                                                                                                                                                                                                                                                                                                           |
+| Sessions              | Token hashed at rest; idle and absolute expiry; logout removes the row; expired and idle sessions cleaned up when a session starts                                                                                                                                                                                                                                                                                                                                                                                                                                           |
+| Crypto                | Encrypt/decrypt round trip; tampered ciphertext rejected; wrong key rejected                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
+| Tenant context        | Concurrent requests never see each other's principal                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
+| Jira error mapping    | Every row of §7.5                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
+| ADF builder           | Table rows, optional fields left out, user text as plain text nodes                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
+| Redaction             | Each pattern in §4.6; text without secrets left unchanged; count is correct                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
+| Validation            | Unknown fields rejected (`tenantId` → "Unknown field"); limits enforced with readable messages                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| Findings service      | Exact create payload (labels, issue type per P11a, ADF, redaction, reporter); no usable type / required fields / labels not allowed → 422; not connected → 409 with no record; idempotency: replay, different body, in progress, retry after FAILED, concurrent insert; list: exact JQL, mapping, paging, sort order                                                                                                                                                                                                                                                         |
+| Findings rate limit   | 30 per minute per caller, counted separately for each user and service account                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| Service accounts      | Plaintext returned once and only its hash stored; 90-day default and chosen expiry; list without plaintext or hash; name-taken wording (active and revoked); the service's reaction to the key limit and to an inactive account; unknown ids → 404. The queries themselves (key limit with expired keys, revoke cascade, tenant scoping of the key routes) are tested against the real database in the HTTP test                                                                                                                                                             |
+| Frontend              | `RecentFindingsStore`: every state of §8.3 incl. stale after a failed page or sort change, out-of-order answers ignored, token stack, reconcile, project-unavailable hand-off; error interceptor (Problem Details, network, 401 → login, 424 → reconnect banner); auth store and guards incl. the `returnUrl` guard; user-scoped resets; project store (per user and site, storage failures); finding form (validation, one Idempotency-Key per finding, error placement); service-accounts store and page; key status and presets; relative-time pipe, clock, icon registry |
 
 One **HTTP-level test** (`app.http.spec.ts`, supertest) boots the real app, with the same `configureApp` setup as `main.ts`, against a temporary SQLite file with the migrations applied. It covers cookies and their flags, `me` before and after logout, identical login failures, unknown fields, 413, malformed JSON, 415, unknown routes, API keys on a session-only route (403 / 401) and login rate limiting; the Jira connection (CSRF, SSRF, isolation, Retry-After); and findings: create with an API key (201), replay (200) and a reused key (409), CSRF and unknown fields on create, an API key on the list (403), two users of one project seeing the same list through their own tokens, and the 30-per-minute limit; service accounts: the key lifecycle (create with `no-store`, use, `lastUsedAt`, revoke → 401), a rotation key, an expired key → 401, CSRF and validation, another tenant → 404, an API key managing keys → 403, and against the real database: the 2-key limit with an expired key, revoking an account revokes all its keys, tenant scoping of the key routes, a revoked account's name → 409. Jira is stubbed at `fetch`. It is not a browser end-to-end test.
 
@@ -738,6 +748,7 @@ Manual end-to-end checks against a real Jira Cloud site are listed in the README
 - **Single-instance deployment** (SQLite, sessions in the DB). See §12 for scaling.
 - **Reconnecting Jira to a different site moves existing API keys with it:** their tickets silently go to the new site (§4.5).
 - **Revoked service accounts and their keys are not shown anywhere** (S4h). A read-only "Revoked" history section is the planned follow-up.
+- **No notification before an API key expires.** The service-accounts page shows an "expires in …" chip from 14 days ahead (U12), but nobody is told unless they open it.
 - **A revoked or expired Jira token is only noticed when it's used** (J3a):
   - `GET /jira/connection` never calls Jira, so it keeps saying "connected" until a Jira call fails. The settings page can't warn the user ahead of time.
   - `lastVerifiedAt` is the time of the last successful _connect_, not of the last successful Jira call.
@@ -746,13 +757,13 @@ Manual end-to-end checks against a real Jira Cloud site are listed in the README
 
   Production path: on a Jira 401, record `invalidatedAt` on the connection, show "Reconnect needed" in the status, skip Jira calls while it's set, and notify the owner of affected service accounts.
 
-## 14. Bonus: NHI Blog Digest (deferred)
+## 14. Bonus: NHI Blog Digest (not built)
 
-Built only if the core is finished early (B1). Questions to decide at that point:
+Skipped to keep the core reviewable (B1). B2–B5 were never decided; this is the intended design.
 
-- **B2:** the trigger (in-app scheduler vs CLI vs GitHub Action).
-- **B3:** which credentials it uses. Most likely a dedicated service account with an "automation" source.
-- **B4:** how to fetch the post (RSS vs HTML) and how to avoid ticketing the same post twice.
-- **B5:** which AI provider and model, and what happens when no key is configured.
-
-If it isn't built, it's listed under "Not done" in the README.
+- **Why not `POST /findings`:** a digest ticket isn't an NHI finding (no identity type, identifier or finding type, and it needs its own label), a service-account principal always records source `service_account`, and an LLM summary differs between runs, so a post-URL `Idempotency-Key` would answer `409 idempotency-key-reused` instead of a replay.
+- **Trigger (B2):** a small separate command, e.g. `npm run digest`, started by cron or a GitHub Action, outside the web process (§12).
+- **Credentials (B3):** it runs as a configured user's tenant and reuses `JiraClient`, the ADF builder, secret redaction and `FindingRecord` (source `automation`, `actorId` `"blog-digest"`).
+- **Fetching and dedupe (B4):** the blog's RSS feed if it has one, otherwise the latest post from the HTML listing. A `FindingRecord` lookup by the post URL runs before the LLM call, so a known post is skipped without generating a new summary.
+- **Summary (B5):** a short summary from an LLM API (e.g. Claude) with a fixed prompt. Without an API key, the ticket gets the post's own excerpt and says no summary was generated.
+- **Ticket:** title = the post title; description = the summary plus a link to the post; labels `identityhub` plus a digest label.

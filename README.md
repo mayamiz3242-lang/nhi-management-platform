@@ -8,7 +8,11 @@ A proof of concept for **IdentityHub**, a Non-Human Identity (NHI) management pl
 > **Docs**
 >
 > - [`docs/TECH_SPEC.md`](docs/TECH_SPEC.md): how it works (architecture, security model, API, Jira integration, frontend states).
-> - [`docs/DECISIONS.md`](docs/DECISIONS.md): every decision, the alternatives considered, and why.
+> - [`docs/DECISIONS.md`](docs/DECISIONS.md): every decision, the alternatives considered, and why; plus the open issues.
+
+| Findings page                                                                                | Show-once API key                                                                 | Stale list                                                                                     |
+| -------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------- |
+| ![Findings page with the report form and the recent findings list](docs/images/findings.png) | ![Dialog showing a new API key once, with a copy button](docs/images/api-key.png) | ![Recent findings kept on screen, marked stale, after a failed refresh](docs/images/stale.png) |
 
 ---
 
@@ -16,7 +20,7 @@ A proof of concept for **IdentityHub**, a Non-Human Identity (NHI) management pl
 
 **Prerequisites:**
 
-- Node.js **24 LTS** (≥ 22.12 works; `.nvmrc` included).
+- Node.js **22 or 24 LTS** (`engines`: ≥ 22.12; both are checked in CI; `.nvmrc` pins 24).
 - A Jira Cloud site. A [free one](https://www.atlassian.com/software/jira/free) is enough.
 
 ```bash
@@ -51,16 +55,28 @@ You can also create an account on the sign-up page.
 ### Connect Jira
 
 1. Create an API token at **https://id.atlassian.com/manage-profile/security/api-tokens**.
-2. In IdentityHub, open **Settings → Jira** and enter:
-   - your site URL (`https://<your-site>.atlassian.net`);
+2. In IdentityHub, open **Jira** in the toolbar and enter:
+   - your site (`your-site`, `your-site.atlassian.net` or the full URL);
    - your Atlassian account email;
    - the token.
 
 The token is verified with Jira, encrypted (AES-256-GCM) and never sent back to the browser.
 
+### Jira prerequisites
+
+The project you report into needs three things. If one is missing, the app says so:
+
+| The project needs…                                                                               | If it's missing                                                                     |
+| ------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------- |
+| A `Task` or another standard issue type (not only Epics and sub-tasks)                           | `422 jira-no-issue-type`, shown next to the project picker                          |
+| The **Labels** field on its create screen (the app finds its tickets by the `identityhub` label) | `422 jira-labels-not-allowed`, shown next to the project picker; nothing is created |
+| **Create Issues** permission for your Jira account                                               | The project isn't offered in the picker, and a typed key gets "not found"           |
+
+Projects that require extra custom fields on create aren't supported (`422 jira-required-fields` lists them).
+
 ### Report findings from a script or CI pipeline
 
-1. Open **Settings → Service accounts → New service account** and copy the key. It's shown only once. Keys expire after 90 days unless you choose 1–365 days; each account can have 2 active keys, so you can rotate: create a new key, switch the pipeline, revoke the old one.
+1. Open **Service accounts** in the toolbar, create one, and copy its key: it's shown only once. Keys always expire (30, 90, 180 or 365 days; 90 by default, and the API accepts 1–365). Each account can have 2 active keys, so you can rotate: add a new key, switch the pipeline, revoke the old one.
 2. Call the API:
 
 ```bash
@@ -126,13 +142,24 @@ Scanner / CI ──── Bearer API key ─────────┘         
 
 ### Security highlights
 
-- **Sessions:** server-side, with an opaque `HttpOnly`/`SameSite` cookie, CSRF double-submit, 12 h absolute / 1 h idle timeouts, and logout that takes effect immediately.
+- **Sessions:** server-side, with an opaque `HttpOnly`/`SameSite` cookie, 12 h absolute / 1 h idle timeouts, and logout that takes effect immediately. **CSRF:** a synchronizer token stored in the session; the browser gets it in a readable cookie and sends it back in the `X-XSRF-TOKEN` header, and the server compares it with the session's copy.
 - **Hashing:** passwords use argon2id. Session tokens and API keys are stored only as SHA-256 hashes. Jira tokens are encrypted with AES-256-GCM.
-- **API keys are managed as non-human identities:** each belongs to a service account and has a scope, an optional expiry, last-used tracking, revocation and rotation. Keys carry an `ihk_` prefix so secret scanners can detect them.
+- **API keys are managed as non-human identities:** each belongs to a service account and has a scope, a mandatory expiry, last-used tracking, revocation and rotation (at most 2 active keys). Keys carry an `ihk_` prefix so secret scanners can detect them, and are shown once.
 - **Strict validation:** unknown fields are rejected, so there's no mass assignment.
 - **Input checks:** the Jira site URL must be on `atlassian.net` (prevents SSRF), and the project key is validated before it goes into JQL (prevents injection).
 - **Secret redaction:** secrets pasted into a finding (AWS keys, GitHub tokens, private keys, JWTs…) are masked on the server before anything reaches Jira.
 - **HTTP hardening:** helmet security headers, rate limiting, and consistent RFC 9457 Problem Details errors that never leak internals.
+
+## Assumptions
+
+The brief leaves these open; each is recorded in [`docs/DECISIONS.md`](docs/DECISIONS.md):
+
+- **Jira Cloud only** (P10). Jira Server / Data Center isn't supported.
+- **The reviewer has a Jira Cloud site and an API token** to connect with (a free site is enough).
+- **Findings belong to a Jira project, not to a user** (P5/P6): everyone connected to the project sees all of the app's findings in it, including those filed by pipelines.
+- **A user is a tenant for now** (T1). There are no organizations or roles; the design keeps the move to organizations to one change.
+- **Nobody edits the `identityhub` label by hand.** The recent list is found by that label (A4); removing it hides a ticket, adding it shows one.
+- **Structured fields plus optional notes stand in for the brief's free-text "Description"** (P1/P2, P1b): the ticket gets a details table and the notes.
 
 ## Key decisions (summary)
 
@@ -153,8 +180,8 @@ The full list, with alternatives and reasons, is in [`docs/DECISIONS.md`](docs/D
 Against a real Jira Cloud site:
 
 1. Log in as Alice and as Bob (two browsers). Connect both to the same Jira project.
-2. Alice creates a finding. A toast links to the issue, which has a details table and a severity label. After a refresh, Bob sees the finding in his list.
-3. Create a service account and `curl` a finding:
+2. Alice creates a finding. A snackbar links to the issue, which has a details table and a severity label. After a refresh, Bob sees the finding in his list.
+3. Create a service account in the UI and `curl` a finding with its key:
    - it appears in both lists;
    - repeating the call with the same `Idempotency-Key` returns `200 replayed`;
    - a revoked key gets `401`;
@@ -167,23 +194,28 @@ Against a real Jira Cloud site:
 
 ## Not done / future work
 
-_This section is finalized at submission._ Planned scope cuts so far:
+**Not built** (decided, with the reason, in [`docs/DECISIONS.md`](docs/DECISIONS.md)):
 
-- OAuth 2.0 (3LO) Jira connection: designed for, not built.
-- Total count in pagination: design in [TECH_SPEC §6.5](docs/TECH_SPEC.md#65-get-findings).
-- Sorting by severity or status; organizations and roles; several Jira sites; projects that require custom fields.
-- Duplicate protection after an unclear failure: if Jira times out or fails with a 5xx while creating a ticket, a retry with the same `Idempotency-Key` can create a second ticket (open issue OI2, [TECH_SPEC §13](docs/TECH_SPEC.md#13-known-limitations)).
-- Expiry and cleanup of idempotency keys: they're kept forever in this PoC, which a real system can't allow. See [TECH_SPEC §13](docs/TECH_SPEC.md#13-known-limitations).
-- A read-only "Revoked" history: revoked service accounts and their keys are currently not shown anywhere.
-- A warning when Jira is reconnected to a different site: existing API keys then silently create their tickets on the new site.
-- Proactive detection of a revoked Jira token: it's noticed when a Jira call fails (clear "Reconnect Jira" message), not on the settings page ahead of time. See [TECH_SPEC §13](docs/TECH_SPEC.md#13-known-limitations).
-- Bonus "NHI Blog Digest": only if time allows.
-- How the design scales: see [TECH_SPEC §12](docs/TECH_SPEC.md#12-scaling-and-evolution).
+- **Bonus "NHI Blog Digest":** skipped to keep the core reviewable; the intended design is in [TECH_SPEC §14](docs/TECH_SPEC.md#14-bonus-nhi-blog-digest-not-built).
+- **OAuth 2.0 (3LO) Jira connection:** the client is built behind a credential-provider interface for it; today users connect with an API token.
+- **Total count in pagination** ("of 27"): design in [TECH_SPEC §6.5](docs/TECH_SPEC.md#65-get-findings).
+- **Sorting by severity or status** (only by Created), **organizations and roles**, **several Jira sites per user**, **projects that require custom fields**, **password reset and email verification**.
+- **Browser end-to-end tests:** the tests are unit tests plus one HTTP-level suite against a real SQLite database; the UI was checked by hand against a real Jira Cloud site.
+
+**Known limitations** (details and production fixes in [TECH_SPEC §13](docs/TECH_SPEC.md#13-known-limitations) and the open issues in `docs/DECISIONS.md`):
+
+- Idempotency keys never expire and nothing cleans them up; a request that crashes mid-create keeps its key "in progress" (OI1); a retry after a timeout or 5xx can create a duplicate ticket (OI2).
+- A revoked Jira token is noticed only when a Jira call fails, then the app asks to reconnect.
+- Reconnecting Jira to a different site silently sends existing API keys' tickets there.
+- Revoked service accounts and their keys aren't shown anywhere (a read-only history is the planned follow-up), and there's no notification before a key expires (the page shows an "expires in …" chip from 14 days ahead).
+- `jira-no-issue-type` doesn't mention a missing Create Issues permission as a possible cause (OI3, not verified live).
+- After a server outage, a page whose code hadn't loaded yet won't open until the browser page is reloaded.
+- Single instance (SQLite, sessions in the database). How it scales: [TECH_SPEC §12](docs/TECH_SPEC.md#12-scaling-and-evolution).
 
 ## How AI was used
 
-_Finalized at submission._ The assignment was done together with Claude (Claude Code) acting as a pair engineer:
+_Draft for Maya to edit._
 
-- Requirements were reviewed first, and every open question was written down and decided explicitly (see `docs/DECISIONS.md`).
-- The docs were written before implementation.
-- I reviewed and own every design decision and every line of code.
+- **What the AI did:** I worked with Claude (Claude Code) as a pair engineer. It discussed design options with me, drafted the docs, wrote the code and tests, and reviewed each step.
+- **What I did:** I made every product, security and architecture decision; each one is logged with its alternatives in [`docs/DECISIONS.md`](docs/DECISIONS.md). Before each step the AI sent me a plan and waited for my go-ahead, as set out in [`CLAUDE.md`](CLAUDE.md).
+- **How quality was kept:** a separate review pass after every step, with the fixes applied before the commit; decision IDs in the code where a decision explains it; targeted tests on the security-sensitive parts; and live checks against a real Jira Cloud site.
