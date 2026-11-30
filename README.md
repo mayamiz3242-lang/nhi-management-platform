@@ -214,8 +214,6 @@ Against a real Jira Cloud site:
 
 ## How AI was used
 
-_Draft for Maya to edit._
-
 - **What the AI did:** I worked with Claude (Claude Code) as a pair engineer. It discussed design options with me, drafted the docs, wrote the code and tests, and reviewed each step.
 - **What I did:** I made every product, security and architecture decision; each one is logged with its alternatives in [`docs/DECISIONS.md`](docs/DECISIONS.md). Before each step the AI sent me a plan and waited for my go-ahead, as set out in [`CLAUDE.md`](CLAUDE.md).
 - **How quality was kept:** a separate review pass after every step, with the fixes applied before the commit; decision IDs in the code where a decision explains it; targeted tests on the security-sensitive parts; and live checks against a real Jira Cloud site.
